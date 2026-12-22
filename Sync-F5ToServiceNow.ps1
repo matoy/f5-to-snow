@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.0
+#Requires -Version 7.0
 <#
 .SYNOPSIS
     Synchronise l'état des Virtual Servers (LB Services), Pools (LB Pools) et leurs relations
