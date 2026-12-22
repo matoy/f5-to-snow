@@ -14,7 +14,7 @@ Script PowerShell 7+ permettant de synchroniser les **LB Services** (Virtual Ser
 - **Droits ServiceNow** pour l'utilisateur authentifié :
   - Lecture / Création / Mise à jour : `cmdb_ci_lb_service`, `cmdb_ci_lb_pool`
   - Lecture / Création / Suppression : `cmdb_rel_ci`
-  - Lecture : `cmdb_rel_type`, `cmdb_ci_netgear`, `cmdb_ci_cmp_resource`, `cmdb_ci_server`, `cmdb_ci_ip_address`
+  - Lecture : `cmdb_rel_type`, `cmdb_ci_netgear`, `cmdb_ci_cmp_resource`, `cmdb_ci_server`, `cmdb_ci_ip_address` (et `sys_choice` en option pour résoudre les choix de `Load balancing method`)
 
 > **Note Windows** : `HttpListener` sur `http://localhost:<port>/callback/` fonctionne généralement sans droits administrateur. Si une erreur ACL survient, exécutez une fois en administrateur :
 > ```powershell
@@ -32,6 +32,8 @@ Script PowerShell 7+ permettant de synchroniser les **LB Services** (Virtual Ser
 
 - Le champ `name` vaut `<nom>` pour la partition `/Common` et `<partition>/<nom>` pour les autres partitions.
 - Le champ `load_balancer` référence le CI de l'appliance F5 (recherché dans l'ordre : `cmdb_ci_netgear` → `cmdb_ci_cmp_resource` → `cmdb_ci_server`).
+- Sur `cmdb_ci_lb_service`, `ip_address`, `port` et `input_url` sont renseignés (`https://` si profil Client SSL, `http://` si profil HTTP sans Client SSL, sinon `<ipProtocol>://`, crochets `[ipv6]` pour IPv6, et omission des ports par défaut `:443`/`:80`).
+- Le champ standard **Load balancing method** (`load_balance_method` ou `load_balancing_method`) sur `cmdb_ci_lb_pool` est rempli à partir des choix actifs dans `sys_choice` (avec fallback sur les libellés standards OOB si `sys_choice` est vide ou inaccessible).
 - Le champ `discovery_source` est positionné à `F5-LTM-Sync` (personnalisable via `-DiscoverySource`).
 - Si un CI préexistant du même `name` existe sans `correlation_id` et sans conflit, il est **adopté** automatiquement (évite les doublons).
 
@@ -40,7 +42,7 @@ Script PowerShell 7+ permettant de synchroniser les **LB Services** (Virtual Ser
 | Parent | Type | Enfant | Géré par le script |
 |---|---|---|---|
 | `Business service` | `Depends on::Used by` | `LB service` | **Non — jamais modifié ni supprimé** |
-| `LB service` | `Hosted on::Hosts` | Appliance F5 | Oui (conservé sur les services `Retired`) |
+| `LB service` | *(champ `load_balancer`)* | Appliance F5 | Aucune relation `cmdb_rel_ci` créée (lien porté par le champ `load_balancer`) |
 | `LB service` | `Depends on::Used by` | `LB pool` | Oui (création + suppression obsolètes) |
 | `LB pool` | `Depends on::Used by` | `Server` / `Cloud resource` | Oui (création + suppression obsolètes) |
 

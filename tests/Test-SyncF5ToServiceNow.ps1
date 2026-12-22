@@ -208,7 +208,11 @@ $mockPools = @(
 $mockVs = @(
     [PSCustomObject]@{
         fullPath = '/Common/vs_web'; name = 'vs_web'; partition = 'Common'
-        destination = '/Common/10.1.2.3:443'; pool = '/Common/pool_default'
+        destination = '/Common/10.1.2.3:443'; ipProtocol = 'tcp'; pool = '/Common/pool_default'
+        profilesReference = [PSCustomObject]@{ items = @(
+            [PSCustomObject]@{ name = 'http'; context = 'all' },
+            [PSCustomObject]@{ name = 'clientssl-custom'; context = 'clientside' }
+        ) }
         policiesReference = [PSCustomObject]@{ items = @( [PSCustomObject]@{ fullPath = '/Common/pol_routing' } ) }
         rules = @('/Common/irule_routing')
     },
@@ -239,6 +243,8 @@ Assert-True ($vsPools -contains '/App/pool_quoted') 'Pool iRule entre guillemets
 Assert-True ($vsPools -notcontains '/Common/pool_commented_out') 'Pool commenté ignoré'
 Assert-True ($vsPools -notcontains '/Common/down') 'Faux positif log "pool down" ignoré'
 Assert-True (@($f5Warnings | Where-Object { $_ -like '*dynamique*' }).Count -eq 1) 'Warning émis uniquement pour pool $target_pool (pas log)'
+Assert-True ($inv.VirtualServers[0].HasClientSsl -eq $true) 'Profil clientssl détecté sur VS'
+Assert-True ($inv.VirtualServers[0].HasHttpProfile -eq $true) 'Profil http détecté sur VS'
 
 Write-Host "`n=== 5. Nommage CI, correlation_id & mapping statuts ===" -ForegroundColor Cyan
 Assert-Equal (Format-SnowCiName -Name 'vs_web' -Partition 'Common') 'vs_web' 'Partition Common sans préfixe'
@@ -311,7 +317,7 @@ Assert-Equal $mRes.AmbiguousCount 1 '1 membre ambigu détecté et ignoré'
 Assert-Equal $mRes.UnresolvedCount 1 '1 membre introuvable détecté et ignoré'
 
 Write-Host "`n=== 7. Diff CMDB, adoption, retrait scopé par partition & protection Business Service ===" -ForegroundColor Cyan
-$relTypes = [PSCustomObject]@{ DependsOnSysId = 'rel_dep'; HostedOnSysId = 'rel_host' }
+$relTypes = [PSCustomObject]@{ DependsOnSysId = 'rel_dep' }
 $f5Ci = [PSCustomObject]@{ SysId = 'ci_f5'; Name = 'f5-prod.example.com'; ClassName = 'cmdb_ci_netgear' }
 
 $planInv = [PSCustomObject]@{
@@ -377,6 +383,7 @@ Assert-True ($deletedRelIds -contains 'r_obs_srv') 'Relation obsolète LB pool -
 $createdRelDescs = @($plan.RelCreateActions | ForEach-Object { "$($_.ParentKey)|$($_.TypeSysId)|$($_.ChildKey)" })
 Assert-True ($createdRelDescs -contains 'svc_active_id|rel_dep|p_adopt_id') 'Nouvelle relation LB service -> LB pool planifiée'
 Assert-True ($createdRelDescs -contains 'p_adopt_id|rel_dep|ci_srv1') 'Nouvelle relation LB pool -> Server planifiée'
+Assert-True (@($plan.RelCreateActions | Where-Object { $_.ChildKey -eq 'ci_f5' }).Count -eq 0) 'Aucune relation créée vers l''appliance F5 (ni Hosted on::Hosts ni Depends on::Used by)'
 
 # Vérification absence totale de /Common/ dans name, short_description et descriptions de relations pour la partition Common
 $commonInv = [PSCustomObject]@{
@@ -399,6 +406,7 @@ Assert-True ($commonPlan.PoolActions[0].Fields['short_description'] -notmatch '/
 Assert-Equal $commonPlan.ServiceActions[0].Fields['name'] 'vs_common' 'VS Common name sans /Common/'
 Assert-True ($commonPlan.ServiceActions[0].Fields['short_description'] -notmatch '/Common/') 'VS Common short_description sans /Common/'
 Assert-True (@($commonPlan.RelCreateActions | Where-Object { $_.Description -match '/Common/' }).Count -eq 0) 'Descriptions relations Common sans /Common/'
+Assert-True (@($commonPlan.RelCreateActions | Where-Object { $_.ChildKey -eq 'ci_f5' }).Count -eq 0) 'Aucune relation créée entre LB service Common et appliance F5'
 
 Write-Host "`n=== 8. Export rapports (HTML / JSON / CSV) en mode -WhatIf ===" -ForegroundColor Cyan
 $tempReportDir = Join-Path ([System.IO.Path]::GetTempPath()) "f5-snow-report-test-$([Guid]::NewGuid().ToString('N'))"
@@ -444,6 +452,75 @@ finally {
         Remove-Item -LiteralPath $tempReportDir -Recurse -Force -WhatIf:$false -Confirm:$false
     }
 }
+
+Write-Host "`n=== 9. Mapping Load balancing method (fallback OOB & sys_choice dynamique) ===" -ForegroundColor Cyan
+Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_balancer', 'load_balancing_method')) 'load_balancing_method' 'Détecte load_balancing_method (ignore load_balancer)'
+Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_balancer', 'load_balance_method')) 'load_balance_method' 'Détecte load_balance_method'
+Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_balancer', 'lb_method')) 'lb_method' 'Détecte lb_method'
+Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_balancer', 'method')) 'method' 'Détecte method'
+Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_balancer', 'name')) $null 'Retourne null si aucune colonne LB method présente'
+
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'round-robin') 'Round Robin' 'Fallback: round-robin -> Round Robin'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-connections-member') 'Least Connections' 'Fallback: least-connections-member -> Least Connections'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'fastest-app-response') 'Fastest' 'Fallback: fastest-app-response -> Fastest'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'ratio-node') 'Ratio' 'Fallback: ratio-node -> Ratio'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'dynamic-ratio-member') 'Dynamic Ratio' 'Fallback: dynamic-ratio-member -> Dynamic Ratio'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'observed-member') 'Observed' 'Fallback: observed-member -> Observed'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'predictive-node') 'Predictive' 'Fallback: predictive-node -> Predictive'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-sessions') 'Least Sessions' 'Fallback: least-sessions -> Least Sessions'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'custom-unknown-algo') $null 'Fallback: mode inconnu -> null'
+
+$specificChoices = @(
+    [PSCustomObject]@{ Value = 'least-connections-member'; Label = 'Least Connections (member)'; Labels = @('Least Connections (member)') },
+    [PSCustomObject]@{ Value = 'least-connections'; Label = 'Least Connections'; Labels = @('Least Connections') }
+)
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-connections-member' -Choices $specificChoices) 'least-connections-member' 'sys_choice spécifique prioritaire sur générique'
+
+$genericChoices = @(
+    [PSCustomObject]@{ Value = 'round_robin'; Label = 'Round Robin'; Labels = @('Round Robin') },
+    [PSCustomObject]@{ Value = 'least_conn'; Label = 'Least Connections'; Labels = @('Least Connections') }
+)
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-connections-member' -Choices $genericChoices) 'least_conn' 'sys_choice générique retourne exact DB value'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'round-robin' -Choices $genericChoices) 'round_robin' 'sys_choice round-robin retourne round_robin'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'observed-member' -Choices $genericChoices) $null 'sys_choice strict: mode absent -> null'
+
+$lbWarnings = [System.Collections.Generic.List[string]]::new()
+$lbInv = [PSCustomObject]@{
+    PartitionFilter = @()
+    Pools = @(
+        [PSCustomObject]@{ FullPath = '/Common/p_rr'; Name = 'p_rr'; Partition = 'Common'; LoadBalancingMode = 'round-robin'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() },
+        [PSCustomObject]@{ FullPath = '/Common/p_obs'; Name = 'p_obs'; Partition = 'Common'; LoadBalancingMode = 'observed-member'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
+    )
+    VirtualServers = @()
+}
+$lbCfg = [PSCustomObject]@{ FieldName = 'load_balance_method'; Choices = $genericChoices }
+$lbPlan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $lbInv -RelTypes $relTypes -MemberResolution $commonMemberRes -LbMethodConfig $lbCfg -Warnings $lbWarnings
+$pRrAction = @($lbPlan.PoolActions | Where-Object { $_.Name -eq 'p_rr' })[0]
+$pObsAction = @($lbPlan.PoolActions | Where-Object { $_.Name -eq 'p_obs' })[0]
+Assert-Equal $pRrAction.Fields['load_balance_method'] 'round_robin' 'New-SyncPlan remplit load_balance_method avec choix mappé'
+Assert-True (-not $pObsAction.Fields.ContainsKey('load_balance_method')) 'New-SyncPlan omet load_balance_method si aucun choix ne correspond'
+Assert-True (@($lbWarnings | Where-Object { $_ -like '*observed-member*' }).Count -eq 1) 'New-SyncPlan émet un warning pour méthode sans choix correspondant'
+
+Write-Host "`n=== 10. Formatage input_url (cmdb_ci_lb_service) ===" -ForegroundColor Cyan
+Assert-Equal (Format-SnowInputUrl -IpAddress '192.0.2.10' -Port '443' -IpProtocol 'tcp' -HasClientSsl $true -HasHttpProfile $true) 'https://192.0.2.10' 'HTTPS 443 omet le port par défaut'
+Assert-Equal (Format-SnowInputUrl -IpAddress '192.0.2.10' -Port '8443' -IpProtocol 'tcp' -HasClientSsl $true -HasHttpProfile $true) 'https://192.0.2.10:8443' 'HTTPS 8443 conserve le port'
+Assert-Equal (Format-SnowInputUrl -IpAddress '192.0.2.10' -Port '80' -IpProtocol 'tcp' -HasClientSsl $false -HasHttpProfile $true) 'http://192.0.2.10' 'HTTP 80 omet le port par défaut'
+Assert-Equal (Format-SnowInputUrl -IpAddress '192.0.2.10' -Port '8080' -IpProtocol 'tcp' -HasClientSsl $false -HasHttpProfile $true) 'http://192.0.2.10:8080' 'HTTP 8080 conserve le port'
+Assert-Equal (Format-SnowInputUrl -IpAddress '192.0.2.10' -Port '3389' -IpProtocol 'tcp' -HasClientSsl $false -HasHttpProfile $false) 'tcp://192.0.2.10:3389' 'TCP sans HTTP/SSL -> tcp://ip:port'
+Assert-Equal (Format-SnowInputUrl -IpAddress '192.0.2.10' -Port '53' -IpProtocol 'udp' -HasClientSsl $false -HasHttpProfile $false) 'udp://192.0.2.10:53' 'UDP -> udp://ip:port'
+Assert-Equal (Format-SnowInputUrl -IpAddress '2001:db8::1' -Port '8443' -IpProtocol 'tcp' -HasClientSsl $true -HasHttpProfile $false) 'https://[2001:db8::1]:8443' 'IPv6 encadrée par crochets'
+Assert-Equal (Format-SnowInputUrl -IpAddress '192.0.2.10' -Port '' -IpProtocol 'tcp' -HasClientSsl $false -HasHttpProfile $false) 'tcp://192.0.2.10' 'Port vide -> sans :port'
+Assert-Equal (Format-SnowInputUrl -IpAddress '' -Port '443' -IpProtocol 'tcp' -HasClientSsl $true -HasHttpProfile $false) $null 'IP vide -> null'
+
+$urlInv = [PSCustomObject]@{
+    PartitionFilter = @()
+    Pools = @()
+    VirtualServers = @(
+        [PSCustomObject]@{ FullPath = '/Common/vs_https'; Name = 'vs_https'; Partition = 'Common'; IpAddress = '192.0.2.20'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @() }
+    )
+}
+$urlPlan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $urlInv -RelTypes $relTypes -MemberResolution $commonMemberRes
+Assert-Equal $urlPlan.ServiceActions[0].Fields['input_url'] 'https://192.0.2.20' 'New-SyncPlan renseigne input_url sur cmdb_ci_lb_service'
 
 Write-Host "`n==================== RESULTAT TESTS ====================" -ForegroundColor Cyan
 Write-Host "PASS : $script:Passed | FAIL : $script:Failed"

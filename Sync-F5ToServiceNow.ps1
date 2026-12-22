@@ -16,7 +16,6 @@
       - Passage en Retired (operational_status=6) des objets disparus du F5
         (limité aux partitions sélectionnées lorsque -Partition est renseigné)
       - Gestion des relations CMDB :
-          * LB service (parent) --[Hosted on::Hosts]--> Appliance F5 (child)
           * LB service (parent) --[Depends on::Used by]--> LB pool (child)
           * LB pool (parent) --[Depends on::Used by]--> Server / Cloud resource (child)
       - Protection stricte des relations entrantes (ex: Business service -> LB service)
@@ -469,6 +468,32 @@ function ConvertTo-F5RestPath {
     return '~' + $FullPath.Trim().Trim('/').Replace('/', '~')
 }
 
+function Split-F5AddressPort {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [string]$Value = ''
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return [PSCustomObject]@{ Address = ''; Port = $null }
+    }
+
+    # IPv6 (ex: 2001:db8::1.443, 2001:db8::1%10.443, ::.any) vs IPv4/nom (ex: 10.1.2.3:443)
+    $colonCount = ([regex]::Matches($Value, ':')).Count
+    $sep = if ($colonCount -gt 1 -or $Value.StartsWith(':')) { '.' } else { ':' }
+    $sepIdx = $Value.LastIndexOf($sep)
+
+    if ($sepIdx -gt 0) {
+        return [PSCustomObject]@{
+            Address = $Value.Substring(0, $sepIdx)
+            Port    = $Value.Substring($sepIdx + 1)
+        }
+    }
+
+    return [PSCustomObject]@{ Address = $Value; Port = $null }
+}
+
 function ConvertFrom-F5Destination {
     [CmdletBinding()]
     param(
@@ -503,38 +528,13 @@ function ConvertFrom-F5Destination {
         }
     }
 
-    # Détermine si l'adresse est IPv6 (ex: 2001:db8::1.443, 2001:db8::1%10.443, ::.any)
-    $colonCount = ([regex]::Matches($remainder, ':')).Count
-    if ($colonCount -gt 1 -or $remainder.StartsWith(':')) {
-        $dotIdx = $remainder.LastIndexOf('.')
-        if ($dotIdx -gt 0) {
-            $addrPart = $remainder.Substring(0, $dotIdx)
-            $portPart = $remainder.Substring($dotIdx + 1)
-        }
-        else {
-            $addrPart = $remainder
-            $portPart = $null
-        }
-    }
-    else {
-        # IPv4 (ex: 10.1.2.3:443, 10.1.2.3%10:443, 10.1.2.3:any)
-        $colonIdx = $remainder.LastIndexOf(':')
-        if ($colonIdx -gt 0) {
-            $addrPart = $remainder.Substring(0, $colonIdx)
-            $portPart = $remainder.Substring($colonIdx + 1)
-        }
-        else {
-            $addrPart = $remainder
-            $portPart = $null
-        }
-    }
-
-    $rdInfo = Split-RouteDomain -Address $addrPart
+    $split = Split-F5AddressPort -Value $remainder
+    $rdInfo = Split-RouteDomain -Address $split.Address
     $result.IpAddress = $rdInfo.IpAddress
     $result.RouteDomain = $rdInfo.RouteDomain
 
-    if (-not [string]::IsNullOrWhiteSpace($portPart) -and $portPart.ToLowerInvariant() -ne 'any') {
-        $result.Port = $portPart
+    if (-not [string]::IsNullOrWhiteSpace($split.Port) -and $split.Port.ToLowerInvariant() -ne 'any') {
+        $result.Port = $split.Port
     }
 
     return $result
@@ -623,6 +623,32 @@ function Resolve-F5PoolFullPath {
     return $partitionCandidate
 }
 
+function Resolve-F5PolicyFullPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        $PolicyRef,
+
+        [Parameter(Mandatory = $true)]
+        [string]$DefaultPartition
+    )
+
+    if ($null -eq $PolicyRef) { return $null }
+
+    $fullPath = [string](Get-ObjectPropertyValue -InputObject $PolicyRef -PropertyName 'fullPath' -Default '')
+    if (-not [string]::IsNullOrWhiteSpace($fullPath)) {
+        return $fullPath
+    }
+
+    $pPart = [string](Get-ObjectPropertyValue -InputObject $PolicyRef -PropertyName 'partition' -Default $DefaultPartition)
+    $pName = [string](Get-ObjectPropertyValue -InputObject $PolicyRef -PropertyName 'name' -Default '')
+    if ($pName) {
+        return "/$pPart/$pName"
+    }
+
+    return $null
+}
+
 function Get-F5VirtualServerPools {
     [CmdletBinding()]
     param(
@@ -664,28 +690,10 @@ function Get-F5VirtualServerPools {
     $policiesRef = Get-ObjectPropertyValue -InputObject $VirtualServer -PropertyName 'policiesReference'
     $policyItems = @(Get-ObjectPropertyValue -InputObject $policiesRef -PropertyName 'items' -Default @())
     foreach ($pRef in $policyItems) {
-        if ($null -eq $pRef) { continue }
-        $pFullPath = [string](Get-ObjectPropertyValue -InputObject $pRef -PropertyName 'fullPath' -Default '')
-        if ([string]::IsNullOrWhiteSpace($pFullPath)) {
-            $pPart = [string](Get-ObjectPropertyValue -InputObject $pRef -PropertyName 'partition' -Default $vsPartition)
-            $pName = [string](Get-ObjectPropertyValue -InputObject $pRef -PropertyName 'name' -Default '')
-            if ($pName) { $pFullPath = "/$pPart/$pName" }
-        }
+        $pFullPath = Resolve-F5PolicyFullPath -PolicyRef $pRef -DefaultPartition $vsPartition
         if ([string]::IsNullOrWhiteSpace($pFullPath)) { continue }
 
         $policy = if ($PoliciesByFullPath.ContainsKey($pFullPath)) { $PoliciesByFullPath[$pFullPath] } else { $null }
-        if ($null -eq $policy) {
-            # Fallback : chercher une policy publiée correspondant au même nom/partition (hors Drafts)
-            foreach ($key in $PoliciesByFullPath.Keys) {
-                $candidate = $PoliciesByFullPath[$key]
-                $subPath = [string](Get-ObjectPropertyValue -InputObject $candidate -PropertyName 'subPath' -Default '')
-                if ($subPath -eq 'Drafts') { continue }
-                if ($key -eq $pFullPath) {
-                    $policy = $candidate
-                    break
-                }
-            }
-        }
         if ($null -eq $policy) { continue }
 
         $rulesRef = Get-ObjectPropertyValue -InputObject $policy -PropertyName 'rulesReference'
@@ -814,23 +822,9 @@ function ConvertFrom-F5PoolMember {
     $ipAddress = $rdInfo.IpAddress
     $routeDomain = $rdInfo.RouteDomain
 
-    $port = $null
-    $nameWithoutPort = $rawName
-    $colonCount = ([regex]::Matches($rawName, ':')).Count
-    if ($colonCount -gt 1 -or $rawName.StartsWith(':')) {
-        $dotIdx = $rawName.LastIndexOf('.')
-        if ($dotIdx -gt 0) {
-            $nameWithoutPort = $rawName.Substring(0, $dotIdx)
-            $port = $rawName.Substring($dotIdx + 1)
-        }
-    }
-    else {
-        $colonIdx = $rawName.LastIndexOf(':')
-        if ($colonIdx -gt 0) {
-            $nameWithoutPort = $rawName.Substring(0, $colonIdx)
-            $port = $rawName.Substring($colonIdx + 1)
-        }
-    }
+    $split = Split-F5AddressPort -Value $rawName
+    $nameWithoutPort = $split.Address
+    $port = $split.Port
 
     $nameRd = Split-RouteDomain -Address $nameWithoutPort
     $nameClean = $nameRd.IpAddress
@@ -1015,6 +1009,22 @@ function ConvertFrom-F5LtmData {
             -KnownPoolPaths $knownPoolPaths `
             -Warnings $Warnings)
 
+        $hasClientSsl = $false
+        $hasHttpProfile = $false
+        $profilesRef = Get-ObjectPropertyValue -InputObject $vs -PropertyName 'profilesReference'
+        foreach ($prof in @(Get-ObjectPropertyValue -InputObject $profilesRef -PropertyName 'items' -Default @())) {
+            if ($null -eq $prof) { continue }
+            $pName = [string](Get-ObjectPropertyValue -InputObject $prof -PropertyName 'name' -Default '')
+            $pContext = [string](Get-ObjectPropertyValue -InputObject $prof -PropertyName 'context' -Default '')
+            if (($pName -match '(?i)ssl' -and $pContext -ine 'serverside') -or
+                ($pContext -ieq 'clientside' -and $pName -notmatch '(?i)^(f5-)?(tcp|udp|fastl4|http|oneconnect|wan|lan|mptcp|sctp)')) {
+                $hasClientSsl = $true
+            }
+            if ($pName -match '(?i)(^|[-_/])http($|[-_])') {
+                $hasHttpProfile = $true
+            }
+        }
+
         $parsedVs.Add([PSCustomObject]@{
             FullPath          = $fp
             Name              = $vsName
@@ -1023,6 +1033,8 @@ function ConvertFrom-F5LtmData {
             Port              = $dest.Port
             RouteDomain       = $dest.RouteDomain
             IpProtocol        = [string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'ipProtocol' -Default '')
+            HasClientSsl      = $hasClientSsl
+            HasHttpProfile    = $hasHttpProfile
             Description       = [string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'description' -Default '')
             ConfigDisabled    = $configDisabled
             AvailabilityState = if ($stats) { $stats.AvailabilityState } else { '' }
@@ -1101,13 +1113,7 @@ function Get-F5LtmInventory {
         if ([string]::IsNullOrWhiteSpace($vsPart)) { $vsPart = 'Common' }
         $pRefObj = Get-ObjectPropertyValue -InputObject $vs -PropertyName 'policiesReference'
         foreach ($pRef in @(Get-ObjectPropertyValue -InputObject $pRefObj -PropertyName 'items' -Default @())) {
-            if ($null -eq $pRef) { continue }
-            $pfp = [string](Get-ObjectPropertyValue -InputObject $pRef -PropertyName 'fullPath' -Default '')
-            if ([string]::IsNullOrWhiteSpace($pfp)) {
-                $pPart = [string](Get-ObjectPropertyValue -InputObject $pRef -PropertyName 'partition' -Default $vsPart)
-                $pName = [string](Get-ObjectPropertyValue -InputObject $pRef -PropertyName 'name' -Default '')
-                if ($pName) { $pfp = "/$pPart/$pName" }
-            }
+            $pfp = Resolve-F5PolicyFullPath -PolicyRef $pRef -DefaultPartition $vsPart
             if (-not [string]::IsNullOrWhiteSpace($pfp)) {
                 [void]$referencedPolicies.Add($pfp)
             }
@@ -1600,6 +1606,53 @@ function Get-SnowTableRecords {
 
 #region CMDB Resolution, Mapping & Diff Planning
 
+function Get-SnowActiveRecords {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        $Session,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Table,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Query,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Fields
+    )
+
+    $queryFields = if ($Fields -contains 'operational_status') { $Fields } else { @($Fields + 'operational_status') }
+    $records = @(Get-SnowTableRecords -Session $Session -Table $Table -Query $Query -Fields $queryFields)
+    return @($records | Where-Object { (Get-SnowFieldValue -Record $_ -FieldName 'operational_status') -ne '6' })
+}
+
+function Format-SnowShortDescription {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Prefix,
+
+        [Parameter(Mandatory = $true)]
+        [string]$CiName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$StatusSummary,
+
+        [Parameter(Mandatory = $false)]
+        [string]$Description = ''
+    )
+
+    $text = "$Prefix $CiName [$StatusSummary]"
+    if (-not [string]::IsNullOrWhiteSpace($Description)) {
+        $text = "$text - $($Description.Trim())"
+    }
+    if ($text.Length -gt 160) {
+        return $text.Substring(0, 157) + '...'
+    }
+    return $text
+}
+
 function Format-SnowCiName {
     [CmdletBinding()]
     param(
@@ -1615,6 +1668,57 @@ function Format-SnowCiName {
         return ($Name -replace '(?i)^/Common/', '')
     }
     return "$part/$Name"
+}
+
+function Format-SnowInputUrl {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [string]$IpAddress = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$Port = '',
+
+        [Parameter(Mandatory = $false)]
+        [string]$IpProtocol = '',
+
+        [Parameter(Mandatory = $false)]
+        [bool]$HasClientSsl = $false,
+
+        [Parameter(Mandatory = $false)]
+        [bool]$HasHttpProfile = $false
+    )
+
+    if ([string]::IsNullOrWhiteSpace($IpAddress)) {
+        return $null
+    }
+
+    $ipTrim = $IpAddress.Trim()
+    $hostPart = if ($ipTrim.Contains(':')) { "[$ipTrim]" } else { $ipTrim }
+
+    $scheme = if ($HasClientSsl) {
+        'https'
+    }
+    elseif ($HasHttpProfile) {
+        'http'
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($IpProtocol)) {
+        $IpProtocol.Trim().ToLowerInvariant()
+    }
+    else {
+        'tcp'
+    }
+
+    $portTrim = if ($null -eq $Port) { '' } else { $Port.Trim() }
+    $includePort = -not [string]::IsNullOrWhiteSpace($portTrim) -and -not (
+        ($scheme -eq 'https' -and $portTrim -eq '443') -or
+        ($scheme -eq 'http' -and $portTrim -eq '80')
+    )
+
+    if ($includePort) {
+        return "${scheme}://${hostPart}:${portTrim}"
+    }
+    return "${scheme}://${hostPart}"
 }
 
 function Format-CorrelationId {
@@ -1691,6 +1795,257 @@ function ConvertTo-SnowStatus {
     }
 }
 
+function ConvertTo-SnowLbMethod {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [string]$F5Mode = '',
+
+        [Parameter(Mandatory = $false)]
+        [array]$Choices = @()
+    )
+
+    if ([string]::IsNullOrWhiteSpace($F5Mode)) {
+        return $null
+    }
+
+    $modeKey = $F5Mode.Trim().ToLowerInvariant()
+
+    # Correspondance F5 BIG-IP LTM -> candidats classés (du plus spécifique au plus standard) + fallback OOB
+    $mapping = @{
+        'round-robin'                      = @{ Candidates = @('round-robin', 'Round Robin'); Fallback = 'Round Robin' }
+        'least-connections-member'         = @{ Candidates = @('least-connections-member', 'Least Connections (member)', 'least-connections', 'Least Connections'); Fallback = 'Least Connections' }
+        'least-connections-node'           = @{ Candidates = @('least-connections-node', 'Least Connections (node)', 'least-connections', 'Least Connections'); Fallback = 'Least Connections' }
+        'weighted-least-connections-member'= @{ Candidates = @('weighted-least-connections-member', 'Weighted Least Connections (member)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections'); Fallback = 'Weighted Least Connections' }
+        'weighted-least-connections-node'  = @{ Candidates = @('weighted-least-connections-node', 'Weighted Least Connections (node)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections'); Fallback = 'Weighted Least Connections' }
+        'least-sessions'                   = @{ Candidates = @('least-sessions', 'Least Sessions', 'least-connections', 'Least Connections'); Fallback = 'Least Sessions' }
+        'ratio-member'                     = @{ Candidates = @('ratio-member', 'Ratio (member)', 'ratio', 'Ratio', 'weighted-round-robin', 'Weighted Round Robin'); Fallback = 'Ratio' }
+        'ratio-node'                       = @{ Candidates = @('ratio-node', 'Ratio (node)', 'ratio', 'Ratio', 'weighted-round-robin', 'Weighted Round Robin'); Fallback = 'Ratio' }
+        'ratio-session'                    = @{ Candidates = @('ratio-session', 'Ratio (session)', 'ratio', 'Ratio'); Fallback = 'Ratio' }
+        'ratio-least-connections-member'   = @{ Candidates = @('ratio-least-connections-member', 'Ratio Least Connections (member)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections', 'ratio', 'Ratio'); Fallback = 'Ratio' }
+        'ratio-least-connections-node'     = @{ Candidates = @('ratio-least-connections-node', 'Ratio Least Connections (node)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections', 'ratio', 'Ratio'); Fallback = 'Ratio' }
+        'dynamic-ratio-member'             = @{ Candidates = @('dynamic-ratio-member', 'Dynamic Ratio (member)', 'dynamic-ratio', 'Dynamic Ratio', 'ratio', 'Ratio'); Fallback = 'Dynamic Ratio' }
+        'dynamic-ratio-node'               = @{ Candidates = @('dynamic-ratio-node', 'Dynamic Ratio (node)', 'dynamic-ratio', 'Dynamic Ratio', 'ratio', 'Ratio'); Fallback = 'Dynamic Ratio' }
+        'fastest-node'                     = @{ Candidates = @('fastest-node', 'Fastest (node)', 'fastest-response', 'Fastest Response', 'fastest', 'Fastest'); Fallback = 'Fastest' }
+        'fastest-app-response'             = @{ Candidates = @('fastest-app-response', 'Fastest (application)', 'fastest-response', 'Fastest Response', 'fastest', 'Fastest'); Fallback = 'Fastest' }
+        'observed-member'                  = @{ Candidates = @('observed-member', 'Observed (member)', 'observed', 'Observed'); Fallback = 'Observed' }
+        'observed-node'                    = @{ Candidates = @('observed-node', 'Observed (node)', 'observed', 'Observed'); Fallback = 'Observed' }
+        'predictive-member'                = @{ Candidates = @('predictive-member', 'Predictive (member)', 'predictive', 'Predictive'); Fallback = 'Predictive' }
+        'predictive-node'                  = @{ Candidates = @('predictive-node', 'Predictive (node)', 'predictive', 'Predictive'); Fallback = 'Predictive' }
+    }
+
+    if (-not $mapping.ContainsKey($modeKey)) {
+        return $null
+    }
+
+    $entry = $mapping[$modeKey]
+    if ($null -eq $Choices -or $Choices.Count -eq 0) {
+        return $entry.Fallback
+    }
+
+    $normalizeKey = { param([string]$s) ($s -replace '[^a-zA-Z0-9]', '').ToLowerInvariant() }
+
+    foreach ($candidate in $entry.Candidates) {
+        $candNorm = & $normalizeKey $candidate
+        foreach ($choice in $Choices) {
+            if ($null -eq $choice) { continue }
+            $val = [string](Get-ObjectPropertyValue -InputObject $choice -PropertyName 'Value' -Default '')
+            if (-not [string]::IsNullOrWhiteSpace($val) -and (& $normalizeKey $val) -eq $candNorm) {
+                return $val
+            }
+            $labels = @(Get-ObjectPropertyValue -InputObject $choice -PropertyName 'Labels' -Default @())
+            $singleLabel = [string](Get-ObjectPropertyValue -InputObject $choice -PropertyName 'Label' -Default '')
+            if (-not [string]::IsNullOrWhiteSpace($singleLabel)) {
+                $labels += $singleLabel
+            }
+            foreach ($lbl in $labels) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$lbl) -and (& $normalizeKey ([string]$lbl)) -eq $candNorm) {
+                    return $val
+                }
+            }
+        }
+    }
+
+    return $null
+}
+
+function Resolve-SnowLbMethodFieldName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [string[]]$PropertyNames = @()
+    )
+
+    if ($null -eq $PropertyNames -or $PropertyNames.Count -eq 0) {
+        return $null
+    }
+
+    $priorityList = @('load_balancing_method', 'load_balance_method', 'lb_method', 'load_balancing_algorithm', 'lb_algorithm', 'method')
+    foreach ($candidate in $priorityList) {
+        foreach ($prop in $PropertyNames) {
+            if ($prop -ieq $candidate) {
+                return $prop
+            }
+        }
+    }
+
+    foreach ($prop in $PropertyNames) {
+        if ($prop -ieq 'load_balancer') { continue }
+        if ($prop -match '(?i)(?:load_balanc.*method|lb_.*method|balanc.*algorithm)') {
+            return $prop
+        }
+    }
+
+    return $null
+}
+
+function Get-SnowLbMethodConfig {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        $Session,
+
+        [Parameter(Mandatory = $false)]
+        [System.Collections.Generic.List[string]]$Warnings
+    )
+
+    $candidateFields = @('load_balancing_method', 'load_balance_method', 'lb_method', 'load_balancing_algorithm', 'lb_algorithm', 'method')
+    $detectedField = $null
+
+    # Étape 1 : inspecter directement un enregistrement réel de cmdb_ci_lb_pool (pas de sysparm_fields)
+    try {
+        $probeResp = Invoke-SnowApi -Session $Session -Path '/api/now/table/cmdb_ci_lb_pool?sysparm_limit=1&sysparm_exclude_reference_link=true' -Method 'Get'
+        $probeRows = @(Get-ObjectPropertyValue -InputObject $probeResp -PropertyName 'result' -Default @())
+        if ($probeRows.Count -gt 0 -and $null -ne $probeRows[0]) {
+            $props = if ($probeRows[0] -is [System.Collections.IDictionary]) {
+                @($probeRows[0].Keys | ForEach-Object { [string]$_ })
+            }
+            else {
+                @($probeRows[0].PSObject.Properties | ForEach-Object { [string]$_.Name })
+            }
+            $detectedField = Resolve-SnowLbMethodFieldName -PropertyNames $props
+            if ($detectedField) {
+                Write-Verbose "Colonne Load balancing method détectée via cmdb_ci_lb_pool : '$detectedField'."
+            }
+        }
+    }
+    catch {
+        Write-Verbose "Inspection schéma cmdb_ci_lb_pool impossible : $($_.Exception.Message)"
+    }
+
+    # Étape 2 : fallback via sys_dictionary si la table est vide ou non concluante
+    if ([string]::IsNullOrWhiteSpace($detectedField)) {
+        try {
+            $dictQuery = "name=cmdb_ci_lb_pool^elementIN$($candidateFields -join ',')"
+            $dictRows = @(Get-SnowTableRecords -Session $Session -Table 'sys_dictionary' -Query $dictQuery -Fields @('element', 'column_label'))
+            if ($dictRows.Count -eq 0) {
+                $dictRows = @(Get-SnowTableRecords -Session $Session -Table 'sys_dictionary' -Query 'name=cmdb_ci_lb_pool^column_labelLIKEbalancing' -Fields @('element', 'column_label'))
+            }
+            $dictElements = @($dictRows | ForEach-Object { Get-SnowFieldValue -Record $_ -FieldName 'element' } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            $detectedField = Resolve-SnowLbMethodFieldName -PropertyNames $dictElements
+            if ($detectedField) {
+                Write-Verbose "Colonne Load balancing method détectée via sys_dictionary : '$detectedField'."
+            }
+        }
+        catch {
+            Write-Verbose "Inspection sys_dictionary impossible : $($_.Exception.Message)"
+        }
+    }
+
+    # Étape 3 : charger les choix actifs dans sys_choice
+    $choiceList = @()
+    $source = 'fallback'
+    try {
+        $choiceQuery = if (-not [string]::IsNullOrWhiteSpace($detectedField)) {
+            "name=cmdb_ci_lb_pool^element=$detectedField"
+        }
+        else {
+            "name=cmdb_ci_lb_pool^elementIN$($candidateFields -join ',')"
+        }
+
+        $records = @(Get-SnowTableRecords -Session $Session -Table 'sys_choice' `
+            -Query $choiceQuery `
+            -Fields @('element', 'value', 'label', 'language', 'inactive'))
+
+        $active = @($records | Where-Object {
+            $inactive = Get-SnowFieldValue -Record $_ -FieldName 'inactive'
+            $inactive -ne 'true' -and -not [string]::IsNullOrWhiteSpace((Get-SnowFieldValue -Record $_ -FieldName 'value'))
+        })
+
+        if ($active.Count -gt 0) {
+            if ([string]::IsNullOrWhiteSpace($detectedField)) {
+                $elements = @($active | ForEach-Object { Get-SnowFieldValue -Record $_ -FieldName 'element' } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+                $detectedField = Resolve-SnowLbMethodFieldName -PropertyNames $elements
+                if ([string]::IsNullOrWhiteSpace($detectedField)) {
+                    $detectedField = $elements[0]
+                }
+            }
+
+            $byValue = @{}
+            foreach ($rec in $active) {
+                if ((Get-SnowFieldValue -Record $rec -FieldName 'element') -ne $detectedField) { continue }
+                $val = (Get-SnowFieldValue -Record $rec -FieldName 'value').Trim()
+                $lbl = [string](Get-SnowFieldValue -Record $rec -FieldName 'label')
+                $lang = [string](Get-SnowFieldValue -Record $rec -FieldName 'language')
+                $vk = $val.ToLowerInvariant()
+
+                if (-not $byValue.ContainsKey($vk)) {
+                    $byValue[$vk] = [PSCustomObject]@{
+                        Value        = $val
+                        PrimaryLabel = $lbl
+                        PrimaryIsEn  = ($lang -ieq 'en' -or [string]::IsNullOrWhiteSpace($lang))
+                        Labels       = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                    }
+                }
+                else {
+                    if (-not $byValue[$vk].PrimaryIsEn -and ($lang -ieq 'en' -or [string]::IsNullOrWhiteSpace($lang))) {
+                        $byValue[$vk].PrimaryLabel = $lbl
+                        $byValue[$vk].PrimaryIsEn = $true
+                    }
+                }
+                if (-not [string]::IsNullOrWhiteSpace($lbl)) {
+                    [void]$byValue[$vk].Labels.Add($lbl.Trim())
+                }
+            }
+
+            $choiceList = @($byValue.Values | ForEach-Object {
+                [PSCustomObject]@{
+                    Value  = $_.Value
+                    Label  = $_.PrimaryLabel
+                    Labels = @($_.Labels)
+                }
+            })
+            if ($choiceList.Count -gt 0) {
+                $source = 'sys_choice'
+            }
+        }
+        else {
+            if ($null -ne $Warnings -and -not [string]::IsNullOrWhiteSpace($detectedField)) {
+                $Warnings.Add("Aucun choix actif trouvé dans sys_choice pour cmdb_ci_lb_pool.$detectedField — utilisation des valeurs standards OOB en fallback.")
+            }
+        }
+    }
+    catch {
+        if ($null -ne $Warnings) {
+            $Warnings.Add("Impossible de lire sys_choice pour Load balancing method ($($_.Exception.Message)) — utilisation des valeurs standards OOB en fallback.")
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($detectedField)) {
+        $detectedField = 'load_balancing_method'
+        if ($null -ne $Warnings) {
+            $Warnings.Add("Impossible de confirmer le nom technique du champ 'Load balancing method' sur cmdb_ci_lb_pool (table vide / sys_dictionary / sys_choice inaccessibles) — utilisation de '$detectedField' par défaut.")
+        }
+    }
+
+    Write-Verbose "Champ Load balancing method retenu : '$detectedField' (source=$source, choix=$($choiceList.Count))."
+    return [PSCustomObject]@{
+        FieldName = $detectedField
+        Choices   = $choiceList
+        Source    = $source
+    }
+}
+
 function Resolve-SnowRelTypes {
     [CmdletBinding()]
     param(
@@ -1698,9 +2053,9 @@ function Resolve-SnowRelTypes {
         $Session
     )
 
-    $needed = @('Depends on::Used by', 'Hosted on::Hosts')
+    $needed = @('Depends on::Used by')
     $records = Get-SnowTableRecords -Session $Session -Table 'cmdb_rel_type' `
-        -Query "nameIN$($needed -join ',')" `
+        -Query "name=Depends on::Used by" `
         -Fields @('sys_id', 'name')
 
     $map = @{}
@@ -1720,7 +2075,6 @@ function Resolve-SnowRelTypes {
 
     return [PSCustomObject]@{
         DependsOnSysId = $map['Depends on::Used by']
-        HostedOnSysId  = $map['Hosted on::Hosts']
     }
 }
 
@@ -2003,23 +2357,18 @@ function Get-SnowPoolMemberData {
     $secondarySysIdsToValidate = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
     if ($allIps.Count -gt 0) {
-        $ipChunks = Split-IntoChunks -Items @($allIps) -ChunkSize 40
-        foreach ($chunk in $ipChunks) {
+        foreach ($chunk in (Split-IntoChunks -Items @($allIps) -ChunkSize 40)) {
             $ipList = $chunk -join ','
             $q = "ip_addressIN$ipList"
-            foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_server' -Query $q -Fields @('sys_id', 'name', 'ip_address', 'sys_class_name', 'operational_status'))) {
-                if ((Get-SnowFieldValue -Record $r -FieldName 'operational_status') -ne '6') {
-                    $serverByIp.Add($r)
-                }
+            $fields = @('sys_id', 'name', 'ip_address', 'sys_class_name')
+            foreach ($r in (Get-SnowActiveRecords -Session $Session -Table 'cmdb_ci_server' -Query $q -Fields $fields)) {
+                $serverByIp.Add($r)
             }
-            foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_cmp_resource' -Query $q -Fields @('sys_id', 'name', 'ip_address', 'sys_class_name', 'operational_status'))) {
-                if ((Get-SnowFieldValue -Record $r -FieldName 'operational_status') -ne '6') {
-                    $cloudByIp.Add($r)
-                }
+            foreach ($r in (Get-SnowActiveRecords -Session $Session -Table 'cmdb_ci_cmp_resource' -Query $q -Fields $fields)) {
+                $cloudByIp.Add($r)
             }
             try {
-                $ipQ = "ip_addressIN$ipList"
-                foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_ip_address' -Query $ipQ -Fields @('ip_address', 'nic.cmdb_ci'))) {
+                foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_ip_address' -Query $q -Fields @('ip_address', 'nic.cmdb_ci'))) {
                     $ipAddrRecs.Add($r)
                     $ciId = Get-SnowFieldValue -Record $r -FieldName 'nic.cmdb_ci'
                     if ($ciId) { [void]$secondarySysIdsToValidate.Add($ciId) }
@@ -2036,17 +2385,13 @@ function Get-SnowPoolMemberData {
     $secondaryValidated = [System.Collections.Generic.List[object]]::new()
     if ($secondarySysIdsToValidate.Count -gt 0) {
         foreach ($chunk in (Split-IntoChunks -Items @($secondarySysIdsToValidate) -ChunkSize 40)) {
-            $idList = $chunk -join ','
-            $q = "sys_idIN$idList"
-            foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_server' -Query $q -Fields @('sys_id', 'name', 'sys_class_name', 'operational_status'))) {
-                if ((Get-SnowFieldValue -Record $r -FieldName 'operational_status') -ne '6') {
-                    $secondaryValidated.Add($r)
-                }
+            $q = "sys_idIN$($chunk -join ',')"
+            $fields = @('sys_id', 'name', 'sys_class_name')
+            foreach ($r in (Get-SnowActiveRecords -Session $Session -Table 'cmdb_ci_server' -Query $q -Fields $fields)) {
+                $secondaryValidated.Add($r)
             }
-            foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_cmp_resource' -Query $q -Fields @('sys_id', 'name', 'sys_class_name', 'operational_status'))) {
-                if ((Get-SnowFieldValue -Record $r -FieldName 'operational_status') -ne '6') {
-                    $secondaryValidated.Add($r)
-                }
+            foreach ($r in (Get-SnowActiveRecords -Session $Session -Table 'cmdb_ci_cmp_resource' -Query $q -Fields $fields)) {
+                $secondaryValidated.Add($r)
             }
         }
     }
@@ -2058,15 +2403,12 @@ function Get-SnowPoolMemberData {
         foreach ($chunk in (Split-IntoChunks -Items @($allNames) -ChunkSize 20)) {
             $nameList = $chunk -join ','
             $q = "nameIN$nameList^ORfqdnIN$nameList"
-            foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_server' -Query $q -Fields @('sys_id', 'name', 'fqdn', 'sys_class_name', 'operational_status'))) {
-                if ((Get-SnowFieldValue -Record $r -FieldName 'operational_status') -ne '6') {
-                    $serverByName.Add($r)
-                }
+            $fields = @('sys_id', 'name', 'fqdn', 'sys_class_name')
+            foreach ($r in (Get-SnowActiveRecords -Session $Session -Table 'cmdb_ci_server' -Query $q -Fields $fields)) {
+                $serverByName.Add($r)
             }
-            foreach ($r in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_cmp_resource' -Query $q -Fields @('sys_id', 'name', 'fqdn', 'sys_class_name', 'operational_status'))) {
-                if ((Get-SnowFieldValue -Record $r -FieldName 'operational_status') -ne '6') {
-                    $cloudByName.Add($r)
-                }
+            foreach ($r in (Get-SnowActiveRecords -Session $Session -Table 'cmdb_ci_cmp_resource' -Query $q -Fields $fields)) {
+                $cloudByName.Add($r)
             }
         }
     }
@@ -2152,6 +2494,9 @@ function New-SyncPlan {
         [string]$DiscoverySource = 'F5-LTM-Sync',
 
         [Parameter(Mandatory = $false)]
+        $LbMethodConfig = $null,
+
+        [Parameter(Mandatory = $false)]
         [array]$ExistingPools = @(),
 
         [Parameter(Mandatory = $false)]
@@ -2172,6 +2517,13 @@ function New-SyncPlan {
 
     if ($null -eq $Warnings) {
         $Warnings = [System.Collections.Generic.List[string]]::new()
+    }
+
+    if ($null -eq $LbMethodConfig) {
+        $LbMethodConfig = [PSCustomObject]@{
+            FieldName = 'load_balancing_method'
+            Choices   = @()
+        }
     }
 
     $partitionFilter = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -2247,13 +2599,7 @@ function New-SyncPlan {
             -StatusReason $pool.StatusReason `
             -ConfigDisabled $pool.ConfigDisabled
 
-        $shortDescParts = [System.Collections.Generic.List[string]]::new()
-        $shortDescParts.Add("F5 Pool $ciName [$($status.StatusSummary)]")
-        if (-not [string]::IsNullOrWhiteSpace($pool.Description)) {
-            $shortDescParts.Add($pool.Description.Trim())
-        }
-        $shortDesc = ($shortDescParts -join ' - ')
-        if ($shortDesc.Length -gt 160) { $shortDesc = $shortDesc.Substring(0, 157) + '...' }
+        $shortDesc = Format-SnowShortDescription -Prefix 'F5 Pool' -CiName $ciName -StatusSummary $status.StatusSummary -Description $pool.Description
 
         $desired = @{
             name               = $ciName
@@ -2262,6 +2608,17 @@ function New-SyncPlan {
             discovery_source   = $DiscoverySource
             operational_status = $status.OperationalStatus
             short_description  = $shortDesc
+        }
+
+        $f5LbMode = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'LoadBalancingMode' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($f5LbMode)) {
+            $mappedLbMethod = ConvertTo-SnowLbMethod -F5Mode $f5LbMode -Choices @($LbMethodConfig.Choices)
+            if (-not [string]::IsNullOrWhiteSpace($mappedLbMethod)) {
+                $desired[$LbMethodConfig.FieldName] = $mappedLbMethod
+            }
+            else {
+                $Warnings.Add("Pool '$ciName' : méthode d'équilibrage F5 '$f5LbMode' sans correspondance dans ServiceNow ($($LbMethodConfig.FieldName)) — champ ignoré.")
+            }
         }
 
         $match = $null
@@ -2372,13 +2729,7 @@ function New-SyncPlan {
             -StatusReason $vs.StatusReason `
             -ConfigDisabled $vs.ConfigDisabled
 
-        $shortDescParts = [System.Collections.Generic.List[string]]::new()
-        $shortDescParts.Add("F5 VS $ciName [$($status.StatusSummary)]")
-        if (-not [string]::IsNullOrWhiteSpace($vs.Description)) {
-            $shortDescParts.Add($vs.Description.Trim())
-        }
-        $shortDesc = ($shortDescParts -join ' - ')
-        if ($shortDesc.Length -gt 160) { $shortDesc = $shortDesc.Substring(0, 157) + '...' }
+        $shortDesc = Format-SnowShortDescription -Prefix 'F5 VS' -CiName $ciName -StatusSummary $status.StatusSummary -Description $vs.Description
 
         $desired = @{
             name               = $ciName
@@ -2393,6 +2744,15 @@ function New-SyncPlan {
         }
         if (-not [string]::IsNullOrWhiteSpace($vs.Port)) {
             $desired['port'] = [string]$vs.Port
+        }
+        $inputUrl = Format-SnowInputUrl `
+            -IpAddress ([string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'IpAddress' -Default '')) `
+            -Port ([string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'Port' -Default '')) `
+            -IpProtocol ([string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'IpProtocol' -Default '')) `
+            -HasClientSsl ([bool](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'HasClientSsl' -Default $false)) `
+            -HasHttpProfile ([bool](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'HasHttpProfile' -Default $false))
+        if (-not [string]::IsNullOrWhiteSpace($inputUrl)) {
+            $desired['input_url'] = $inputUrl
         }
 
         $match = $null
@@ -2497,19 +2857,10 @@ function New-SyncPlan {
         $poolCiNameByFullPath[$pool.FullPath] = Format-SnowCiName -Name $pool.Name -Partition $pool.Partition
     }
 
-    # 1. LB service (parent) --[Hosted on::Hosts]--> F5 Host CI (child)
+    # 1. LB service (parent) --[Depends on::Used by]--> LB pool (child)
     foreach ($vs in @($Inventory.VirtualServers)) {
         $svcKey = $serviceKeyByFullPath[$vs.FullPath]
         $vsCiName = Format-SnowCiName -Name $vs.Name -Partition $vs.Partition
-        $k = "$svcKey|$($RelTypes.HostedOnSysId)|$($F5HostCi.SysId)"
-        $desiredRelMap[$k] = [PSCustomObject]@{
-            ParentKey   = $svcKey
-            TypeSysId   = $RelTypes.HostedOnSysId
-            ChildKey    = $F5HostCi.SysId
-            Description = "LB service '$vsCiName' Hosted on::Hosts '$($F5HostCi.Name)'"
-        }
-
-        # 2. LB service (parent) --[Depends on::Used by]--> LB pool (child)
         foreach ($poolPath in @($vs.Pools)) {
             $poolDisplay = if ($poolCiNameByFullPath.ContainsKey($poolPath)) {
                 $poolCiNameByFullPath[$poolPath]
@@ -2591,7 +2942,7 @@ function New-SyncPlan {
             continue
         }
 
-        # Ne jamais supprimer Hosted on::Hosts (traçabilité F5 même sur services Retired)
+        # Ne jamais supprimer les relations d'un autre type que Depends on::Used by (ex: relations manuelles)
         if ($typeId -ne $RelTypes.DependsOnSysId) {
             continue
         }
@@ -2660,38 +3011,26 @@ function Get-SnowExistingCmdbState {
         [Parameter(Mandatory = $true)]
         $Inventory,
 
-        [Parameter(Mandatory = $true)]
-        $RelTypes
+        [Parameter(Mandatory = $false)]
+        $LbMethodConfig = $null
     )
 
+    if ($null -eq $LbMethodConfig) {
+        $LbMethodConfig = [PSCustomObject]@{
+            FieldName = 'load_balancing_method'
+            Choices   = @()
+        }
+    }
+
     $fqdnLower = $F5Fqdn.Trim().ToLowerInvariant()
-    $poolFields = @('sys_id', 'name', 'correlation_id', 'load_balancer', 'discovery_source', 'operational_status', 'short_description')
-    $svcFields = @('sys_id', 'name', 'correlation_id', 'load_balancer', 'discovery_source', 'operational_status', 'short_description', 'ip_address', 'port')
+    $poolFields = @('sys_id', 'name', 'correlation_id', 'load_balancer', 'discovery_source', 'operational_status', 'short_description', $LbMethodConfig.FieldName)
+    $svcFields = @('sys_id', 'name', 'correlation_id', 'load_balancer', 'discovery_source', 'operational_status', 'short_description', 'ip_address', 'port', 'input_url')
 
     $poolQuery = "correlation_idSTARTSWITHf5:${fqdnLower}:pool:^ORload_balancer=$($F5HostCi.SysId)"
     $existingPools = @(Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_lb_pool' -Query $poolQuery -Fields $poolFields)
 
-    $svcById = @{}
     $svcQuery = "correlation_idSTARTSWITHf5:${fqdnLower}:vs:^ORload_balancer=$($F5HostCi.SysId)"
-    foreach ($rec in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_lb_service' -Query $svcQuery -Fields $svcFields)) {
-        $sid = Get-SnowFieldValue -Record $rec -FieldName 'sys_id'
-        if ($sid) { $svcById[$sid] = $rec }
-    }
-
-    # Inclure également les cmdb_ci_lb_service reliés via Hosted on::Hosts vers le CI F5
-    $hostedRels = @(Get-SnowTableRecords -Session $Session -Table 'cmdb_rel_ci' `
-        -Query "type=$($RelTypes.HostedOnSysId)^child=$($F5HostCi.SysId)^parent.sys_class_name=cmdb_ci_lb_service" `
-        -Fields @('parent'))
-    $missingSvcIds = @($hostedRels | ForEach-Object { Get-SnowFieldValue -Record $_ -FieldName 'parent' } | Where-Object { $_ -and -not $svcById.ContainsKey($_) } | Select-Object -Unique)
-    if ($missingSvcIds.Count -gt 0) {
-        foreach ($chunk in (Split-IntoChunks -Items $missingSvcIds -ChunkSize 40)) {
-            foreach ($rec in (Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_lb_service' -Query "sys_idIN$($chunk -join ',')" -Fields $svcFields)) {
-                $sid = Get-SnowFieldValue -Record $rec -FieldName 'sys_id'
-                if ($sid) { $svcById[$sid] = $rec }
-            }
-        }
-    }
-    $existingServices = @($svcById.Values)
+    $existingServices = @(Get-SnowTableRecords -Session $Session -Table 'cmdb_ci_lb_service' -Query $svcQuery -Fields $svcFields)
 
     # CIs préexistants sans correlation_id pour adoption (évite les doublons)
     $adoptablePools = [System.Collections.Generic.List[object]]::new()
@@ -2760,7 +3099,10 @@ function Write-SyncPlanSummary {
         $F5HostCi,
 
         [Parameter(Mandatory = $true)]
-        $Inventory
+        $Inventory,
+
+        [Parameter(Mandatory = $false)]
+        $LbMethodConfig = $null
     )
 
     $poolCreate = @($Plan.PoolActions | Where-Object { $_.Action -eq 'Create' }).Count
@@ -2777,6 +3119,10 @@ function Write-SyncPlanSummary {
     Write-Host "Appliance F5 CI       : $($F5HostCi.Name) [$($F5HostCi.ClassName)] ($($F5HostCi.SysId))"
     Write-Host "Virtual Servers F5    : $($Inventory.VirtualServers.Count) (forwarding exclus : $($Inventory.SkippedForwardingCount))"
     Write-Host "Pools F5              : $($Inventory.Pools.Count)"
+    if ($null -ne $LbMethodConfig) {
+        $lbModeInfo = if (@($LbMethodConfig.Choices).Count -gt 0) { "$(@($LbMethodConfig.Choices).Count) choix sys_choice" } else { 'mode fallback OOB' }
+        Write-Host "Champ LB method       : $($LbMethodConfig.FieldName) ($lbModeInfo)"
+    }
     if ($Inventory.PartitionFilter.Count -gt 0) {
         Write-Host "Filtre partitions     : $($Inventory.PartitionFilter -join ', ')"
     }
@@ -3022,6 +3368,34 @@ function Export-SyncReport {
     return $resolvedPath
 }
 
+function Confirm-SyncAction {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        $Cmdlet,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Target,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Action,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$WhatIfMode,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$Force
+    )
+
+    if ($WhatIfMode) {
+        return $Cmdlet.ShouldProcess($Target, $Action)
+    }
+    if ($Force) {
+        return $true
+    }
+    return $Cmdlet.ShouldProcess($Target, $Action)
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     $warnings = [System.Collections.Generic.List[string]]::new()
     $outcomes = [System.Collections.Generic.List[object]]::new()
@@ -3052,10 +3426,11 @@ if ($MyInvocation.InvocationName -ne '.') {
 
         Write-Host "[4/5] Résolution CMDB et calcul du différentiel..." -ForegroundColor Cyan
         $relTypes = Resolve-SnowRelTypes -Session $snowSession
+        $lbMethodConfig = Get-SnowLbMethodConfig -Session $snowSession -Warnings $warnings
         $f5HostCi = Resolve-SnowF5HostCi -Session $snowSession -F5Fqdn $F5Fqdn -F5HostCiName $F5HostCiName
         $memberRes = Get-SnowPoolMemberData -Session $snowSession -Pools $inventory.Pools -Warnings $warnings
         $existingState = Get-SnowExistingCmdbState -Session $snowSession -F5Fqdn $F5Fqdn `
-            -F5HostCi $f5HostCi -Inventory $inventory -RelTypes $relTypes
+            -F5HostCi $f5HostCi -Inventory $inventory -LbMethodConfig $lbMethodConfig
 
         $plan = New-SyncPlan `
             -F5Fqdn $F5Fqdn `
@@ -3064,6 +3439,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             -RelTypes $relTypes `
             -MemberResolution $memberRes `
             -DiscoverySource $DiscoverySource `
+            -LbMethodConfig $lbMethodConfig `
             -ExistingPools $existingState.ExistingPools `
             -ExistingServices $existingState.ExistingServices `
             -AdoptablePools $existingState.AdoptablePools `
@@ -3071,7 +3447,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             -ExistingRelations $existingState.ExistingRelations `
             -Warnings $warnings
 
-        Write-SyncPlanSummary -Plan $plan -F5HostCi $f5HostCi -Inventory $inventory
+        Write-SyncPlanSummary -Plan $plan -F5HostCi $f5HostCi -Inventory $inventory -LbMethodConfig $lbMethodConfig
 
         $totalChanges = $plan.PoolActions.Count + $plan.ServiceActions.Count + $plan.RelCreateActions.Count + $plan.RelDeleteActions.Count
         if ($totalChanges -eq 0) {
@@ -3088,15 +3464,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 $target = "$($act.Table): $($act.Name)"
                 $desc = "$($act.Action) ($($act.Fields.Keys -join ', '))"
                 $fieldDetails = (($act.Fields.Keys | Sort-Object | ForEach-Object { "$_=$($act.Fields[$_])" }) -join '; ')
-                $shouldRun = if ($WhatIfPreference) {
-                    $PSCmdlet.ShouldProcess($target, $desc)
-                }
-                elseif ($Force) {
-                    $true
-                }
-                else {
-                    $PSCmdlet.ShouldProcess($target, $desc)
-                }
+                $shouldRun = Confirm-SyncAction -Cmdlet $PSCmdlet -Target $target -Action $desc -WhatIfMode:$WhatIfPreference -Force:$Force
 
                 if (-not $shouldRun) {
                     $outcomes.Add([PSCustomObject]@{ Type = 'Pool'; Action = $act.Action; Target = $act.Name; Details = $fieldDetails; Status = $(if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }); SysId = $act.SysId; Error = '' })
@@ -3108,10 +3476,26 @@ if ($MyInvocation.InvocationName -ne '.') {
                         $resp = Invoke-SnowApi -Session $snowSession -Path "/api/now/table/$($act.Table)" -Method 'Post' -Body $act.Fields
                         $newId = Get-SnowFieldValue -Record $resp.result -FieldName 'sys_id'
                         $keyToSysId[$act.Key] = $newId
+                        if ($act.Fields.ContainsKey($lbMethodConfig.FieldName) -and -not [string]::IsNullOrWhiteSpace([string]$act.Fields[$lbMethodConfig.FieldName])) {
+                            $savedVal = Get-SnowFieldValue -Record $resp.result -FieldName $lbMethodConfig.FieldName
+                            if ([string]::IsNullOrWhiteSpace($savedVal)) {
+                                $warnMsg = "ServiceNow n'a pas enregistré '$($lbMethodConfig.FieldName)' = '$($act.Fields[$lbMethodConfig.FieldName])' sur le pool '$($act.Name)' — vérifiez le nom technique du champ ou la liste de choix."
+                                $warnings.Add($warnMsg)
+                                Write-Warning $warnMsg
+                            }
+                        }
                         $outcomes.Add([PSCustomObject]@{ Type = 'Pool'; Action = $act.Action; Target = $act.Name; Details = $fieldDetails; Status = 'Applied'; SysId = $newId; Error = '' })
                     }
                     else {
-                        Invoke-SnowApi -Session $snowSession -Path "/api/now/table/$($act.Table)/$($act.SysId)" -Method 'Patch' -Body $act.Fields | Out-Null
+                        $resp = Invoke-SnowApi -Session $snowSession -Path "/api/now/table/$($act.Table)/$($act.SysId)" -Method 'Patch' -Body $act.Fields
+                        if ($act.Fields.ContainsKey($lbMethodConfig.FieldName) -and -not [string]::IsNullOrWhiteSpace([string]$act.Fields[$lbMethodConfig.FieldName])) {
+                            $savedVal = Get-SnowFieldValue -Record $resp.result -FieldName $lbMethodConfig.FieldName
+                            if ([string]::IsNullOrWhiteSpace($savedVal)) {
+                                $warnMsg = "ServiceNow n'a pas enregistré '$($lbMethodConfig.FieldName)' = '$($act.Fields[$lbMethodConfig.FieldName])' sur le pool '$($act.Name)' — vérifiez le nom technique du champ ou la liste de choix."
+                                $warnings.Add($warnMsg)
+                                Write-Warning $warnMsg
+                            }
+                        }
                         $outcomes.Add([PSCustomObject]@{ Type = 'Pool'; Action = $act.Action; Target = $act.Name; Details = $fieldDetails; Status = 'Applied'; SysId = $act.SysId; Error = '' })
                     }
                 }
@@ -3126,15 +3510,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 $target = "$($act.Table): $($act.Name)"
                 $desc = "$($act.Action) ($($act.Fields.Keys -join ', '))"
                 $fieldDetails = (($act.Fields.Keys | Sort-Object | ForEach-Object { "$_=$($act.Fields[$_])" }) -join '; ')
-                $shouldRun = if ($WhatIfPreference) {
-                    $PSCmdlet.ShouldProcess($target, $desc)
-                }
-                elseif ($Force) {
-                    $true
-                }
-                else {
-                    $PSCmdlet.ShouldProcess($target, $desc)
-                }
+                $shouldRun = Confirm-SyncAction -Cmdlet $PSCmdlet -Target $target -Action $desc -WhatIfMode:$WhatIfPreference -Force:$Force
 
                 if (-not $shouldRun) {
                     $outcomes.Add([PSCustomObject]@{ Type = 'Service'; Action = $act.Action; Target = $act.Name; Details = $fieldDetails; Status = $(if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }); SysId = $act.SysId; Error = '' })
@@ -3164,15 +3540,7 @@ if ($MyInvocation.InvocationName -ne '.') {
                 $parentId = if ($rel.ParentKey.StartsWith('NEW:')) { $keyToSysId[$rel.ParentKey] } else { $rel.ParentKey }
                 $childId  = if ($rel.ChildKey.StartsWith('NEW:'))  { $keyToSysId[$rel.ChildKey] }  else { $rel.ChildKey }
 
-                $shouldRun = if ($WhatIfPreference) {
-                    $PSCmdlet.ShouldProcess($rel.Description, 'CreateRelation')
-                }
-                elseif ($Force) {
-                    $true
-                }
-                else {
-                    $PSCmdlet.ShouldProcess($rel.Description, 'CreateRelation')
-                }
+                $shouldRun = Confirm-SyncAction -Cmdlet $PSCmdlet -Target $rel.Description -Action 'CreateRelation' -WhatIfMode:$WhatIfPreference -Force:$Force
 
                 if (-not $shouldRun) {
                     $outcomes.Add([PSCustomObject]@{ Type = 'Relation'; Action = 'Create'; Target = $rel.Description; Details = ''; Status = $(if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }); SysId = ''; Error = '' })
@@ -3202,15 +3570,7 @@ if ($MyInvocation.InvocationName -ne '.') {
 
             # --- 4. SUPPRESSION RELATIONS OBSOLETES ---
             foreach ($rel in $plan.RelDeleteActions) {
-                $shouldRun = if ($WhatIfPreference) {
-                    $PSCmdlet.ShouldProcess($rel.Description, 'DeleteRelation')
-                }
-                elseif ($Force) {
-                    $true
-                }
-                else {
-                    $PSCmdlet.ShouldProcess($rel.Description, 'DeleteRelation')
-                }
+                $shouldRun = Confirm-SyncAction -Cmdlet $PSCmdlet -Target $rel.Description -Action 'DeleteRelation' -WhatIfMode:$WhatIfPreference -Force:$Force
 
                 if (-not $shouldRun) {
                     $outcomes.Add([PSCustomObject]@{ Type = 'Relation'; Action = 'Delete'; Target = $rel.Description; Details = "parent=$($rel.ParentId); child=$($rel.ChildId)"; Status = $(if ($WhatIfPreference) { 'WhatIf' } else { 'Skipped' }); SysId = $rel.RelSysId; Error = '' })
