@@ -960,17 +960,17 @@ function ConvertFrom-F5LtmData {
 
         $stats = if ($poolStatsMap.ContainsKey($fp)) { $poolStatsMap[$fp] } else { $null }
         $parsedPools.Add([PSCustomObject]@{
-            FullPath          = $fp
-            Name              = $pName
-            Partition         = $pPart
-            LoadBalancingMode = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'loadBalancingMode' -Default '')
-            Description       = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'description' -Default '')
-            ConfigDisabled    = $false
-            AvailabilityState = if ($stats) { $stats.AvailabilityState } else { '' }
-            EnabledState      = if ($stats) { $stats.EnabledState } else { '' }
-            StatusReason      = if ($stats) { $stats.StatusReason } else { '' }
-            Members           = $members
-        })
+                FullPath          = $fp
+                Name              = $pName
+                Partition         = $pPart
+                LoadBalancingMode = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'loadBalancingMode' -Default '')
+                Description       = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'description' -Default '')
+                ConfigDisabled    = $false
+                AvailabilityState = if ($stats) { $stats.AvailabilityState } else { '' }
+                EnabledState      = if ($stats) { $stats.EnabledState } else { '' }
+                StatusReason      = if ($stats) { $stats.StatusReason } else { '' }
+                Members           = $members
+            })
     }
 
     # Construire l'inventaire des Virtual Servers (hors ipForward/l2Forward, filtrés par partition si demandé)
@@ -1004,10 +1004,10 @@ function ConvertFrom-F5LtmData {
         $configDisabled = [bool](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'disabled' -Default $false)
 
         $referencedPools = @(Get-F5VirtualServerPools -VirtualServer $vs `
-            -PoliciesByFullPath $policiesByPath `
-            -RulesByFullPath $rulesByPath `
-            -KnownPoolPaths $knownPoolPaths `
-            -Warnings $Warnings)
+                -PoliciesByFullPath $policiesByPath `
+                -RulesByFullPath $rulesByPath `
+                -KnownPoolPaths $knownPoolPaths `
+                -Warnings $Warnings)
 
         $hasClientSsl = $false
         $hasHttpProfile = $false
@@ -1026,30 +1026,30 @@ function ConvertFrom-F5LtmData {
         }
 
         $parsedVs.Add([PSCustomObject]@{
-            FullPath          = $fp
-            Name              = $vsName
-            Partition         = $vsPart
-            IpAddress         = $dest.IpAddress
-            Port              = $dest.Port
-            RouteDomain       = $dest.RouteDomain
-            IpProtocol        = [string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'ipProtocol' -Default '')
-            HasClientSsl      = $hasClientSsl
-            HasHttpProfile    = $hasHttpProfile
-            Description       = [string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'description' -Default '')
-            ConfigDisabled    = $configDisabled
-            AvailabilityState = if ($stats) { $stats.AvailabilityState } else { '' }
-            EnabledState      = if ($stats) { $stats.EnabledState } else { '' }
-            StatusReason      = if ($stats) { $stats.StatusReason } else { '' }
-            Pools             = $referencedPools
-        })
+                FullPath          = $fp
+                Name              = $vsName
+                Partition         = $vsPart
+                IpAddress         = $dest.IpAddress
+                Port              = $dest.Port
+                RouteDomain       = $dest.RouteDomain
+                IpProtocol        = [string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'ipProtocol' -Default '')
+                HasClientSsl      = $hasClientSsl
+                HasHttpProfile    = $hasHttpProfile
+                Description       = [string](Get-ObjectPropertyValue -InputObject $vs -PropertyName 'description' -Default '')
+                ConfigDisabled    = $configDisabled
+                AvailabilityState = if ($stats) { $stats.AvailabilityState } else { '' }
+                EnabledState      = if ($stats) { $stats.EnabledState } else { '' }
+                StatusReason      = if ($stats) { $stats.StatusReason } else { '' }
+                Pools             = $referencedPools
+            })
     }
 
     return [PSCustomObject]@{
-        VirtualServers          = @($parsedVs)
-        Pools                   = @($parsedPools)
-        SkippedForwardingCount  = $skippedForwarding
-        PartitionFilter         = @($partitionFilter)
-        Warnings                = $Warnings
+        VirtualServers         = @($parsedVs)
+        Pools                  = @($parsedPools)
+        SkippedForwardingCount = $skippedForwarding
+        PartitionFilter        = @($partitionFilter)
+        Warnings               = $Warnings
     }
 }
 
@@ -1308,12 +1308,12 @@ function Connect-ServiceNowOAuth {
     }
 
     $authorizeUrl = "$BaseUrl/oauth_auth.do" +
-        "?response_type=code" +
-        "&client_id=$([Uri]::EscapeDataString($ClientId))" +
-        "&redirect_uri=$([Uri]::EscapeDataString($RedirectUri))" +
-        "&state=$([Uri]::EscapeDataString($pkce.State))" +
-        "&code_challenge=$([Uri]::EscapeDataString($pkce.CodeChallenge))" +
-        "&code_challenge_method=S256"
+    "?response_type=code" +
+    "&client_id=$([Uri]::EscapeDataString($ClientId))" +
+    "&redirect_uri=$([Uri]::EscapeDataString($RedirectUri))" +
+    "&state=$([Uri]::EscapeDataString($pkce.State))" +
+    "&code_challenge=$([Uri]::EscapeDataString($pkce.CodeChallenge))" +
+    "&code_challenge_method=S256"
 
     $listener = [System.Net.HttpListener]::new()
     $listener.Prefixes.Add($prefix)
@@ -1371,8 +1371,8 @@ function Connect-ServiceNowOAuth {
         }
 
         $html = "<!DOCTYPE html><html lang='fr'><head><meta charset='utf-8'><title>$htmlTitle</title>" +
-                "<style>body{font-family:sans-serif;padding:2rem;max-width:600px;margin:auto;}</style></head>" +
-                "<body><h2>$htmlTitle</h2><p>$([System.Net.WebUtility]::HtmlEncode($htmlMsg))</p></body></html>"
+        "<style>body{font-family:sans-serif;padding:2rem;max-width:600px;margin:auto;}</style></head>" +
+        "<body><h2>$htmlTitle</h2><p>$([System.Net.WebUtility]::HtmlEncode($htmlMsg))</p></body></html>"
         $buffer = [System.Text.Encoding]::UTF8.GetBytes($html)
         $context.Response.StatusCode = $statusCode
         $context.Response.ContentType = 'text/html; charset=utf-8'
@@ -1811,41 +1811,42 @@ function ConvertTo-SnowLbMethod {
 
     $modeKey = $F5Mode.Trim().ToLowerInvariant()
 
-    # Correspondance F5 BIG-IP LTM -> candidats classés (du plus spécifique au plus standard) + fallback OOB
+    # Correspondance F5 BIG-IP LTM -> candidats classés (du plus spécifique au plus standard).
+    # En mode fallback (sans sys_choice), retourne directement la valeur F5/ServiceNow OOB exacte ($modeKey).
     $mapping = @{
-        'round-robin'                      = @{ Candidates = @('round-robin', 'Round Robin'); Fallback = 'Round Robin' }
-        'least-connections-member'         = @{ Candidates = @('least-connections-member', 'Least Connections (member)', 'least-connections', 'Least Connections'); Fallback = 'Least Connections' }
-        'least-connections-node'           = @{ Candidates = @('least-connections-node', 'Least Connections (node)', 'least-connections', 'Least Connections'); Fallback = 'Least Connections' }
-        'weighted-least-connections-member'= @{ Candidates = @('weighted-least-connections-member', 'Weighted Least Connections (member)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections'); Fallback = 'Weighted Least Connections' }
-        'weighted-least-connections-node'  = @{ Candidates = @('weighted-least-connections-node', 'Weighted Least Connections (node)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections'); Fallback = 'Weighted Least Connections' }
-        'least-sessions'                   = @{ Candidates = @('least-sessions', 'Least Sessions', 'least-connections', 'Least Connections'); Fallback = 'Least Sessions' }
-        'ratio-member'                     = @{ Candidates = @('ratio-member', 'Ratio (member)', 'ratio', 'Ratio', 'weighted-round-robin', 'Weighted Round Robin'); Fallback = 'Ratio' }
-        'ratio-node'                       = @{ Candidates = @('ratio-node', 'Ratio (node)', 'ratio', 'Ratio', 'weighted-round-robin', 'Weighted Round Robin'); Fallback = 'Ratio' }
-        'ratio-session'                    = @{ Candidates = @('ratio-session', 'Ratio (session)', 'ratio', 'Ratio'); Fallback = 'Ratio' }
-        'ratio-least-connections-member'   = @{ Candidates = @('ratio-least-connections-member', 'Ratio Least Connections (member)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections', 'ratio', 'Ratio'); Fallback = 'Ratio' }
-        'ratio-least-connections-node'     = @{ Candidates = @('ratio-least-connections-node', 'Ratio Least Connections (node)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections', 'ratio', 'Ratio'); Fallback = 'Ratio' }
-        'dynamic-ratio-member'             = @{ Candidates = @('dynamic-ratio-member', 'Dynamic Ratio (member)', 'dynamic-ratio', 'Dynamic Ratio', 'ratio', 'Ratio'); Fallback = 'Dynamic Ratio' }
-        'dynamic-ratio-node'               = @{ Candidates = @('dynamic-ratio-node', 'Dynamic Ratio (node)', 'dynamic-ratio', 'Dynamic Ratio', 'ratio', 'Ratio'); Fallback = 'Dynamic Ratio' }
-        'fastest-node'                     = @{ Candidates = @('fastest-node', 'Fastest (node)', 'fastest-response', 'Fastest Response', 'fastest', 'Fastest'); Fallback = 'Fastest' }
-        'fastest-app-response'             = @{ Candidates = @('fastest-app-response', 'Fastest (application)', 'fastest-response', 'Fastest Response', 'fastest', 'Fastest'); Fallback = 'Fastest' }
-        'observed-member'                  = @{ Candidates = @('observed-member', 'Observed (member)', 'observed', 'Observed'); Fallback = 'Observed' }
-        'observed-node'                    = @{ Candidates = @('observed-node', 'Observed (node)', 'observed', 'Observed'); Fallback = 'Observed' }
-        'predictive-member'                = @{ Candidates = @('predictive-member', 'Predictive (member)', 'predictive', 'Predictive'); Fallback = 'Predictive' }
-        'predictive-node'                  = @{ Candidates = @('predictive-node', 'Predictive (node)', 'predictive', 'Predictive'); Fallback = 'Predictive' }
+        'round-robin'                        = @('round-robin', 'Round Robin')
+        'least-connections-member'           = @('least-connections-member', 'Least Connections (member)', 'least-connections', 'Least Connections')
+        'least-connections-node'             = @('least-connections-node', 'Least Connections (node)', 'least-connections', 'Least Connections')
+        'weighted-least-connections-member'  = @('weighted-least-connections-member', 'Weighted Least Connections (member)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections')
+        'weighted-least-connections-node'    = @('weighted-least-connections-node', 'Weighted Least Connections (node)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections')
+        'least-sessions'                     = @('least-sessions', 'Least Sessions', 'least-connections', 'Least Connections')
+        'ratio-member'                       = @('ratio-member', 'Ratio (member)', 'ratio', 'Ratio', 'weighted-round-robin', 'Weighted Round Robin')
+        'ratio-node'                         = @('ratio-node', 'Ratio (node)', 'ratio', 'Ratio', 'weighted-round-robin', 'Weighted Round Robin')
+        'ratio-session'                      = @('ratio-session', 'Ratio (session)', 'ratio', 'Ratio')
+        'ratio-least-connections-member'     = @('ratio-least-connections-member', 'Ratio Least Connections (member)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections', 'ratio', 'Ratio')
+        'ratio-least-connections-node'       = @('ratio-least-connections-node', 'Ratio Least Connections (node)', 'weighted-least-connections', 'Weighted Least Connections', 'least-connections', 'Least Connections', 'ratio', 'Ratio')
+        'dynamic-ratio-member'               = @('dynamic-ratio-member', 'Dynamic Ratio (member)', 'dynamic-ratio', 'Dynamic Ratio', 'ratio', 'Ratio')
+        'dynamic-ratio-node'                 = @('dynamic-ratio-node', 'Dynamic Ratio (node)', 'dynamic-ratio', 'Dynamic Ratio', 'ratio', 'Ratio')
+        'fastest-node'                       = @('fastest-node', 'Fastest (node)', 'fastest-response', 'Fastest Response', 'fastest', 'Fastest')
+        'fastest-app-response'               = @('fastest-app-response', 'Fastest (application)', 'fastest-response', 'Fastest Response', 'fastest', 'Fastest')
+        'observed-member'                    = @('observed-member', 'Observed (member)', 'observed', 'Observed')
+        'observed-node'                      = @('observed-node', 'Observed (node)', 'observed', 'Observed')
+        'predictive-member'                  = @('predictive-member', 'Predictive (member)', 'predictive', 'Predictive')
+        'predictive-node'                    = @('predictive-node', 'Predictive (node)', 'predictive', 'Predictive')
     }
 
     if (-not $mapping.ContainsKey($modeKey)) {
         return $null
     }
 
-    $entry = $mapping[$modeKey]
     if ($null -eq $Choices -or $Choices.Count -eq 0) {
-        return $entry.Fallback
+        return $modeKey
     }
 
+    $candidates = $mapping[$modeKey]
     $normalizeKey = { param([string]$s) ($s -replace '[^a-zA-Z0-9]', '').ToLowerInvariant() }
 
-    foreach ($candidate in $entry.Candidates) {
+    foreach ($candidate in $candidates) {
         $candNorm = & $normalizeKey $candidate
         foreach ($choice in $Choices) {
             if ($null -eq $choice) { continue }
@@ -1964,13 +1965,13 @@ function Get-SnowLbMethodConfig {
         }
 
         $records = @(Get-SnowTableRecords -Session $Session -Table 'sys_choice' `
-            -Query $choiceQuery `
-            -Fields @('element', 'value', 'label', 'language', 'inactive'))
+                -Query $choiceQuery `
+                -Fields @('element', 'value', 'label', 'language', 'inactive'))
 
         $active = @($records | Where-Object {
-            $inactive = Get-SnowFieldValue -Record $_ -FieldName 'inactive'
-            $inactive -ne 'true' -and -not [string]::IsNullOrWhiteSpace((Get-SnowFieldValue -Record $_ -FieldName 'value'))
-        })
+                $inactive = Get-SnowFieldValue -Record $_ -FieldName 'inactive'
+                $inactive -ne 'true' -and -not [string]::IsNullOrWhiteSpace((Get-SnowFieldValue -Record $_ -FieldName 'value'))
+            })
 
         if ($active.Count -gt 0) {
             if ([string]::IsNullOrWhiteSpace($detectedField)) {
@@ -2009,26 +2010,22 @@ function Get-SnowLbMethodConfig {
             }
 
             $choiceList = @($byValue.Values | ForEach-Object {
-                [PSCustomObject]@{
-                    Value  = $_.Value
-                    Label  = $_.PrimaryLabel
-                    Labels = @($_.Labels)
-                }
-            })
+                    [PSCustomObject]@{
+                        Value  = $_.Value
+                        Label  = $_.PrimaryLabel
+                        Labels = @($_.Labels)
+                    }
+                })
             if ($choiceList.Count -gt 0) {
                 $source = 'sys_choice'
             }
         }
         else {
-            if ($null -ne $Warnings -and -not [string]::IsNullOrWhiteSpace($detectedField)) {
-                $Warnings.Add("Aucun choix actif trouvé dans sys_choice pour cmdb_ci_lb_pool.$detectedField — utilisation des valeurs standards OOB en fallback.")
-            }
+            Write-Verbose "Aucun choix actif trouvé dans sys_choice pour cmdb_ci_lb_pool.$detectedField — utilisation des valeurs standards F5/OOB en fallback."
         }
     }
     catch {
-        if ($null -ne $Warnings) {
-            $Warnings.Add("Impossible de lire sys_choice pour Load balancing method ($($_.Exception.Message)) — utilisation des valeurs standards OOB en fallback.")
-        }
+        Write-Verbose "Impossible de lire sys_choice pour Load balancing method ($($_.Exception.Message)) — utilisation des valeurs standards F5/OOB en fallback."
     }
 
     if ([string]::IsNullOrWhiteSpace($detectedField)) {
@@ -2113,12 +2110,12 @@ function Resolve-SnowF5HostCi {
     foreach ($table in $tables) {
         Write-Verbose "Recherche CI F5 dans '$table' avec query: $query"
         $allRecords = @(Get-SnowTableRecords -Session $Session -Table $table `
-            -Query $query `
-            -Fields @('sys_id', 'name', 'fqdn', 'sys_class_name', 'operational_status'))
+                -Query $query `
+                -Fields @('sys_id', 'name', 'fqdn', 'sys_class_name', 'operational_status'))
 
         $records = @($allRecords | Where-Object {
-            (Get-SnowFieldValue -Record $_ -FieldName 'operational_status') -ne '6'
-        })
+                (Get-SnowFieldValue -Record $_ -FieldName 'operational_status') -ne '6'
+            })
 
         if ($records.Count -eq 0) {
             foreach ($r in $allRecords) {
@@ -2130,9 +2127,9 @@ function Resolve-SnowF5HostCi {
         if ($records.Count -gt 1) {
             # Préférer une correspondance exacte sur le FQDN / nom surcharge
             $exact = @($records | Where-Object {
-                (Get-SnowFieldValue -Record $_ -FieldName 'fqdn') -ieq $exactPrimary -or
-                (Get-SnowFieldValue -Record $_ -FieldName 'name') -ieq $exactPrimary
-            })
+                    (Get-SnowFieldValue -Record $_ -FieldName 'fqdn') -ieq $exactPrimary -or
+                    (Get-SnowFieldValue -Record $_ -FieldName 'name') -ieq $exactPrimary
+                })
             if ($exact.Count -eq 1) {
                 $records = $exact
             }
@@ -2313,11 +2310,11 @@ function Resolve-SnowPoolMembers {
     }
 
     return [PSCustomObject]@{
-        PoolToMemberCis   = $poolToMemberCis
-        ResolvedCiSysIds  = $allResolvedSysIds
-        CiMetaBySysId     = $ciMetaBySysId
-        UnresolvedCount   = $unresolvedCount
-        AmbiguousCount    = $ambiguousCount
+        PoolToMemberCis  = $poolToMemberCis
+        ResolvedCiSysIds = $allResolvedSysIds
+        CiMetaBySysId    = $ciMetaBySysId
+        UnresolvedCount  = $unresolvedCount
+        AmbiguousCount   = $ambiguousCount
     }
 }
 
@@ -2628,9 +2625,9 @@ function New-SyncPlan {
         }
         elseif ($adoptablePoolsByName.ContainsKey($ciName.ToLowerInvariant())) {
             $candidates = @($adoptablePoolsByName[$ciName.ToLowerInvariant()] | Where-Object {
-                $lb = Get-SnowFieldValue -Record $_ -FieldName 'load_balancer'
-                [string]::IsNullOrWhiteSpace($lb) -or $lb -eq $F5HostCi.SysId
-            })
+                    $lb = Get-SnowFieldValue -Record $_ -FieldName 'load_balancer'
+                    [string]::IsNullOrWhiteSpace($lb) -or $lb -eq $F5HostCi.SysId
+                })
             if ($candidates.Count -eq 1) {
                 $match = $candidates[0]
                 $adopted = $true
@@ -2644,15 +2641,15 @@ function New-SyncPlan {
             $placeholder = "NEW:pool:$($pool.FullPath)"
             $poolKeyByFullPath[$pool.FullPath] = $placeholder
             $poolActions.Add([PSCustomObject]@{
-                Action     = 'Create'
-                Table      = 'cmdb_ci_lb_pool'
-                SysId      = $null
-                Key        = $placeholder
-                FullPath   = $pool.FullPath
-                Name       = $ciName
-                Adopted    = $false
-                Fields     = $desired
-            })
+                    Action   = 'Create'
+                    Table    = 'cmdb_ci_lb_pool'
+                    SysId    = $null
+                    Key      = $placeholder
+                    FullPath = $pool.FullPath
+                    Name     = $ciName
+                    Adopted  = $false
+                    Fields   = $desired
+                })
         }
         else {
             $sid = Get-SnowFieldValue -Record $match -FieldName 'sys_id'
@@ -2663,15 +2660,15 @@ function New-SyncPlan {
             $diff = Get-FieldDiff -ExistingRecord $match -DesiredFields $desired
             if ($diff.Count -gt 0) {
                 $poolActions.Add([PSCustomObject]@{
-                    Action   = if ($adopted) { 'AdoptUpdate' } else { 'Update' }
-                    Table    = 'cmdb_ci_lb_pool'
-                    SysId    = $sid
-                    Key      = $sid
-                    FullPath = $pool.FullPath
-                    Name     = $ciName
-                    Adopted  = $adopted
-                    Fields   = $diff
-                })
+                        Action   = if ($adopted) { 'AdoptUpdate' } else { 'Update' }
+                        Table    = 'cmdb_ci_lb_pool'
+                        SysId    = $sid
+                        Key      = $sid
+                        FullPath = $pool.FullPath
+                        Name     = $ciName
+                        Adopted  = $adopted
+                        Fields   = $diff
+                    })
             }
         }
     }
@@ -2698,18 +2695,18 @@ function New-SyncPlan {
         }
 
         $poolActions.Add([PSCustomObject]@{
-            Action   = 'Retire'
-            Table    = 'cmdb_ci_lb_pool'
-            SysId    = $sid
-            Key      = $sid
-            FullPath = $cid
-            Name     = $name
-            Adopted  = $false
-            Fields   = @{
-                operational_status = '6'
-                discovery_source   = $DiscoverySource
-            }
-        })
+                Action   = 'Retire'
+                Table    = 'cmdb_ci_lb_pool'
+                SysId    = $sid
+                Key      = $sid
+                FullPath = $cid
+                Name     = $name
+                Adopted  = $false
+                Fields   = @{
+                    operational_status = '6'
+                    discovery_source   = $DiscoverySource
+                }
+            })
     }
 
     # --- PLAN SERVICES (Virtual Servers) ---
@@ -2762,12 +2759,12 @@ function New-SyncPlan {
         }
         elseif ($adoptableServicesByName.ContainsKey($ciName.ToLowerInvariant())) {
             $candidates = @($adoptableServicesByName[$ciName.ToLowerInvariant()] | Where-Object {
-                $lb = Get-SnowFieldValue -Record $_ -FieldName 'load_balancer'
-                $ip = Get-SnowFieldValue -Record $_ -FieldName 'ip_address'
-                $lbOk = [string]::IsNullOrWhiteSpace($lb) -or $lb -eq $F5HostCi.SysId
-                $ipOk = [string]::IsNullOrWhiteSpace($ip) -or [string]::IsNullOrWhiteSpace($vs.IpAddress) -or $ip -eq $vs.IpAddress
-                $lbOk -and $ipOk
-            })
+                    $lb = Get-SnowFieldValue -Record $_ -FieldName 'load_balancer'
+                    $ip = Get-SnowFieldValue -Record $_ -FieldName 'ip_address'
+                    $lbOk = [string]::IsNullOrWhiteSpace($lb) -or $lb -eq $F5HostCi.SysId
+                    $ipOk = [string]::IsNullOrWhiteSpace($ip) -or [string]::IsNullOrWhiteSpace($vs.IpAddress) -or $ip -eq $vs.IpAddress
+                    $lbOk -and $ipOk
+                })
             if ($candidates.Count -eq 1) {
                 $match = $candidates[0]
                 $adopted = $true
@@ -2781,15 +2778,15 @@ function New-SyncPlan {
             $placeholder = "NEW:vs:$($vs.FullPath)"
             $serviceKeyByFullPath[$vs.FullPath] = $placeholder
             $serviceActions.Add([PSCustomObject]@{
-                Action   = 'Create'
-                Table    = 'cmdb_ci_lb_service'
-                SysId    = $null
-                Key      = $placeholder
-                FullPath = $vs.FullPath
-                Name     = $ciName
-                Adopted  = $false
-                Fields   = $desired
-            })
+                    Action   = 'Create'
+                    Table    = 'cmdb_ci_lb_service'
+                    SysId    = $null
+                    Key      = $placeholder
+                    FullPath = $vs.FullPath
+                    Name     = $ciName
+                    Adopted  = $false
+                    Fields   = $desired
+                })
         }
         else {
             $sid = Get-SnowFieldValue -Record $match -FieldName 'sys_id'
@@ -2800,15 +2797,15 @@ function New-SyncPlan {
             $diff = Get-FieldDiff -ExistingRecord $match -DesiredFields $desired
             if ($diff.Count -gt 0) {
                 $serviceActions.Add([PSCustomObject]@{
-                    Action   = if ($adopted) { 'AdoptUpdate' } else { 'Update' }
-                    Table    = 'cmdb_ci_lb_service'
-                    SysId    = $sid
-                    Key      = $sid
-                    FullPath = $vs.FullPath
-                    Name     = $ciName
-                    Adopted  = $adopted
-                    Fields   = $diff
-                })
+                        Action   = if ($adopted) { 'AdoptUpdate' } else { 'Update' }
+                        Table    = 'cmdb_ci_lb_service'
+                        SysId    = $sid
+                        Key      = $sid
+                        FullPath = $vs.FullPath
+                        Name     = $ciName
+                        Adopted  = $adopted
+                        Fields   = $diff
+                    })
             }
         }
     }
@@ -2835,18 +2832,18 @@ function New-SyncPlan {
         }
 
         $serviceActions.Add([PSCustomObject]@{
-            Action   = 'Retire'
-            Table    = 'cmdb_ci_lb_service'
-            SysId    = $sid
-            Key      = $sid
-            FullPath = $cid
-            Name     = $name
-            Adopted  = $false
-            Fields   = @{
-                operational_status = '6'
-                discovery_source   = $DiscoverySource
-            }
-        })
+                Action   = 'Retire'
+                Table    = 'cmdb_ci_lb_service'
+                SysId    = $sid
+                Key      = $sid
+                FullPath = $cid
+                Name     = $name
+                Adopted  = $false
+                Fields   = @{
+                    operational_status = '6'
+                    discovery_source   = $DiscoverySource
+                }
+            })
     }
 
     # --- PLAN RELATIONS ---
@@ -2963,13 +2960,13 @@ function New-SyncPlan {
 
         if ($shouldDelete) {
             $relDeleteActions.Add([PSCustomObject]@{
-                Action      = 'DeleteRelation'
-                RelSysId    = $relSysId
-                ParentId    = $parentId
-                TypeSysId   = $typeId
-                ChildId     = $childId
-                Description = $desc
-            })
+                    Action      = 'DeleteRelation'
+                    RelSysId    = $relSysId
+                    ParentId    = $parentId
+                    TypeSysId   = $typeId
+                    ChildId     = $childId
+                    Description = $desc
+                })
         }
     }
 
@@ -2978,12 +2975,12 @@ function New-SyncPlan {
         if (-not $existingRelKeys.Contains($rk)) {
             $item = $desiredRelMap[$rk]
             $relCreateActions.Add([PSCustomObject]@{
-                Action      = 'CreateRelation'
-                ParentKey   = $item.ParentKey
-                TypeSysId   = $item.TypeSysId
-                ChildKey    = $item.ChildKey
-                Description = $item.Description
-            })
+                    Action      = 'CreateRelation'
+                    ParentKey   = $item.ParentKey
+                    TypeSysId   = $item.TypeSysId
+                    ChildKey    = $item.ChildKey
+                    Description = $item.Description
+                })
         }
     }
 
@@ -3107,13 +3104,13 @@ function Write-SyncPlanSummary {
 
     $poolCreate = @($Plan.PoolActions | Where-Object { $_.Action -eq 'Create' }).Count
     $poolUpdate = @($Plan.PoolActions | Where-Object { $_.Action -in @('Update', 'AdoptUpdate') }).Count
-    $poolAdopt  = @($Plan.PoolActions | Where-Object { $_.Action -eq 'AdoptUpdate' }).Count
+    $poolAdopt = @($Plan.PoolActions | Where-Object { $_.Action -eq 'AdoptUpdate' }).Count
     $poolRetire = @($Plan.PoolActions | Where-Object { $_.Action -eq 'Retire' }).Count
 
-    $svcCreate  = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'Create' }).Count
-    $svcUpdate  = @($Plan.ServiceActions | Where-Object { $_.Action -in @('Update', 'AdoptUpdate') }).Count
-    $svcAdopt   = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'AdoptUpdate' }).Count
-    $svcRetire  = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'Retire' }).Count
+    $svcCreate = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'Create' }).Count
+    $svcUpdate = @($Plan.ServiceActions | Where-Object { $_.Action -in @('Update', 'AdoptUpdate') }).Count
+    $svcAdopt = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'AdoptUpdate' }).Count
+    $svcRetire = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'Retire' }).Count
 
     Write-Host "`n==================== PLAN DE SYNCHRONISATION ====================" -ForegroundColor Cyan
     Write-Host "Appliance F5 CI       : $($F5HostCi.Name) [$($F5HostCi.ClassName)] ($($F5HostCi.SysId))"
@@ -3185,10 +3182,10 @@ function ConvertTo-SyncHtmlReport {
             $status = [string]$o.Status
             $statusClass = switch ($status) {
                 'Applied' { 'status-applied' }
-                'WhatIf'  { 'status-whatif' }
+                'WhatIf' { 'status-whatif' }
                 'Skipped' { 'status-skipped' }
-                'Failed'  { 'status-failed' }
-                default   { 'status-skipped' }
+                'Failed' { 'status-failed' }
+                default { 'status-skipped' }
             }
             $details = Get-ObjectPropertyValue -InputObject $o -PropertyName 'Details' -Default ''
             [void]$rowsSb.AppendLine(
@@ -3538,7 +3535,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             # --- 3. CREATION RELATIONS ---
             foreach ($rel in $plan.RelCreateActions) {
                 $parentId = if ($rel.ParentKey.StartsWith('NEW:')) { $keyToSysId[$rel.ParentKey] } else { $rel.ParentKey }
-                $childId  = if ($rel.ChildKey.StartsWith('NEW:'))  { $keyToSysId[$rel.ChildKey] }  else { $rel.ChildKey }
+                $childId = if ($rel.ChildKey.StartsWith('NEW:')) { $keyToSysId[$rel.ChildKey] }  else { $rel.ChildKey }
 
                 $shouldRun = Confirm-SyncAction -Cmdlet $PSCmdlet -Target $rel.Description -Action 'CreateRelation' -WhatIfMode:$WhatIfPreference -Force:$Force
 
@@ -3591,7 +3588,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $applied = @($outcomes | Where-Object { $_.Status -eq 'Applied' }).Count
         $skipped = @($outcomes | Where-Object { $_.Status -eq 'Skipped' }).Count
         $whatIfC = @($outcomes | Where-Object { $_.Status -eq 'WhatIf' }).Count
-        $failed  = @($outcomes | Where-Object { $_.Status -eq 'Failed' }).Count
+        $failed = @($outcomes | Where-Object { $_.Status -eq 'Failed' }).Count
 
         Write-Host "`n==================== BILAN D'EXECUTION ====================" -ForegroundColor Cyan
         Write-Host "Appliqués : $applied | Ignorés : $skipped | WhatIf : $whatIfC | Erreurs : $failed | Warnings : $($warnings.Count)"
@@ -3600,21 +3597,21 @@ if ($MyInvocation.InvocationName -ne '.') {
 
         if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
             $reportObj = [PSCustomObject]@{
-                Timestamp      = (Get-Date).ToString('o')
-                F5Fqdn         = $F5Fqdn
-                F5HostCi       = $f5HostCi
-                SnowInstance   = $snowBaseUrl
-                WhatIf         = [bool]$WhatIfPreference
-                Partition      = @($Partition)
-                Summary        = [PSCustomObject]@{
+                Timestamp    = (Get-Date).ToString('o')
+                F5Fqdn       = $F5Fqdn
+                F5HostCi     = $f5HostCi
+                SnowInstance = $snowBaseUrl
+                WhatIf       = [bool]$WhatIfPreference
+                Partition    = @($Partition)
+                Summary      = [PSCustomObject]@{
                     Applied  = $applied
                     Skipped  = $skipped
                     WhatIf   = $whatIfC
                     Failed   = $failed
                     Warnings = $warnings.Count
                 }
-                Outcomes       = @($outcomes)
-                Warnings       = @($warnings)
+                Outcomes     = @($outcomes)
+                Warnings     = @($warnings)
             }
             $exportedPath = Export-SyncReport -ReportPath $ReportPath -ReportData $reportObj
             Write-Host "Rapport exporté : $exportedPath" -ForegroundColor Green

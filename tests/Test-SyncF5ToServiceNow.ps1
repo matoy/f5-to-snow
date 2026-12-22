@@ -460,15 +460,16 @@ Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_bal
 Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_balancer', 'method')) 'method' 'Détecte method'
 Assert-Equal (Resolve-SnowLbMethodFieldName -PropertyNames @('sys_id', 'load_balancer', 'name')) $null 'Retourne null si aucune colonne LB method présente'
 
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'round-robin') 'Round Robin' 'Fallback: round-robin -> Round Robin'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-connections-member') 'Least Connections' 'Fallback: least-connections-member -> Least Connections'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'fastest-app-response') 'Fastest' 'Fallback: fastest-app-response -> Fastest'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'ratio-node') 'Ratio' 'Fallback: ratio-node -> Ratio'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'dynamic-ratio-member') 'Dynamic Ratio' 'Fallback: dynamic-ratio-member -> Dynamic Ratio'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'observed-member') 'Observed' 'Fallback: observed-member -> Observed'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'predictive-node') 'Predictive' 'Fallback: predictive-node -> Predictive'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-sessions') 'Least Sessions' 'Fallback: least-sessions -> Least Sessions'
-Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'custom-unknown-algo') $null 'Fallback: mode inconnu -> null'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'round-robin') 'round-robin' 'Fallback OOB: round-robin -> round-robin'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-connections-member') 'least-connections-member' 'Fallback OOB: least-connections-member -> least-connections-member'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'fastest-app-response') 'fastest-app-response' 'Fallback OOB: fastest-app-response -> fastest-app-response'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'ratio-node') 'ratio-node' 'Fallback OOB: ratio-node -> ratio-node'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'dynamic-ratio-member') 'dynamic-ratio-member' 'Fallback OOB: dynamic-ratio-member -> dynamic-ratio-member'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'dynamic-ratio-node') 'dynamic-ratio-node' 'Fallback OOB: dynamic-ratio-node -> dynamic-ratio-node'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'observed-member') 'observed-member' 'Fallback OOB: observed-member -> observed-member'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'predictive-node') 'predictive-node' 'Fallback OOB: predictive-node -> predictive-node'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'least-sessions') 'least-sessions' 'Fallback OOB: least-sessions -> least-sessions'
+Assert-Equal (ConvertTo-SnowLbMethod -F5Mode 'custom-unknown-algo') $null 'Fallback OOB: mode inconnu -> null'
 
 $specificChoices = @(
     [PSCustomObject]@{ Value = 'least-connections-member'; Label = 'Least Connections (member)'; Labels = @('Least Connections (member)') },
