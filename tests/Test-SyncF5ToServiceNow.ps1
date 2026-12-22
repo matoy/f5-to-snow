@@ -1,0 +1,455 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+    Suite de tests unitaires autonome (sans dépendance Pester v5) pour Sync-F5ToServiceNow.ps1.
+#>
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$scriptPath = Join-Path $PSScriptRoot '..\Sync-F5ToServiceNow.ps1'
+. $scriptPath -F5Fqdn 'test-f5.local' -SnowInstance 'test' -SnowClientId 'test-client-id'
+
+$script:Passed = 0
+$script:Failed = 0
+$script:Failures = [System.Collections.Generic.List[string]]::new()
+
+function Assert-Equal {
+    param(
+        $Actual,
+        $Expected,
+        [string]$Message
+    )
+    if ($Actual -ceq $Expected) {
+        $script:Passed++
+        Write-Host "  [PASS] $Message" -ForegroundColor Green
+    }
+    else {
+        $script:Failed++
+        $msg = "$Message (attendu: '$Expected', obtenu: '$Actual')"
+        $script:Failures.Add($msg)
+        Write-Host "  [FAIL] $msg" -ForegroundColor Red
+    }
+}
+
+function Assert-True {
+    param(
+        [bool]$Condition,
+        [string]$Message
+    )
+    if ($Condition) {
+        $script:Passed++
+        Write-Host "  [PASS] $Message" -ForegroundColor Green
+    }
+    else {
+        $script:Failed++
+        $script:Failures.Add($Message)
+        Write-Host "  [FAIL] $Message" -ForegroundColor Red
+    }
+}
+
+Write-Host "`n=== 1. Normalisation URL ServiceNow & PKCE ===" -ForegroundColor Cyan
+Assert-Equal (Resolve-SnowBaseUrl 'mycompany') 'https://mycompany.service-now.com' 'Nom court -> URL HTTPS'
+Assert-Equal (Resolve-SnowBaseUrl 'mycompany.service-now.com') 'https://mycompany.service-now.com' 'FQDN -> URL HTTPS'
+Assert-Equal (Resolve-SnowBaseUrl 'https://mycompany.service-now.com/') 'https://mycompany.service-now.com' 'URL avec slash final -> normalisée'
+
+Assert-Equal (Add-SnowOrderBySysId '') 'ORDERBYsys_id' 'Pagination query vide -> ORDERBYsys_id'
+Assert-Equal (Add-SnowOrderBySysId 'name=foo') 'name=foo^ORDERBYsys_id' 'Pagination query simple -> ajout ORDERBYsys_id'
+Assert-Equal (Add-SnowOrderBySysId 'name=foo^ORDERBYname') 'name=foo^ORDERBYname' 'Pagination query déjà triée -> inchangée'
+
+$pkce = New-PkceCodePair
+Assert-True ($pkce.CodeVerifier.Length -ge 43 -and $pkce.CodeVerifier -notmatch '[+/=]') 'CodeVerifier Base64URL valide'
+Assert-True ($pkce.CodeChallenge.Length -eq 43 -and $pkce.CodeChallenge -notmatch '[+/=]') 'CodeChallenge SHA-256 Base64URL (43 chars)'
+Assert-True ($pkce.State.Length -ge 16 -and $pkce.State -notmatch '[+/=]') 'State Base64URL valide'
+
+# Vérification exactitude SHA-256(verifier) == challenge
+$sha = [System.Security.Cryptography.SHA256]::Create()
+$expectedChallenge = ConvertTo-Base64Url -Bytes ($sha.ComputeHash([System.Text.Encoding]::ASCII.GetBytes($pkce.CodeVerifier)))
+$sha.Dispose()
+Assert-Equal $pkce.CodeChallenge $expectedChallenge 'CodeChallenge correspond exactement au SHA-256 du CodeVerifier'
+
+Write-Host "`n=== 2. Parsing destinations F5 (IPv4 / IPv6 / route domain) ===" -ForegroundColor Cyan
+$d1 = ConvertFrom-F5Destination '/Common/10.1.2.3:443'
+Assert-Equal $d1.Partition 'Common' 'IPv4 simple - partition'
+Assert-Equal $d1.IpAddress '10.1.2.3' 'IPv4 simple - IP'
+Assert-Equal $d1.Port '443' 'IPv4 simple - port'
+Assert-Equal $d1.RouteDomain $null 'IPv4 simple - route domain null'
+
+$d2 = ConvertFrom-F5Destination '/Prod/10.1.2.3%10:8443'
+Assert-Equal $d2.Partition 'Prod' 'IPv4 route domain - partition'
+Assert-Equal $d2.IpAddress '10.1.2.3' 'IPv4 route domain - IP nettoyée'
+Assert-Equal $d2.Port '8443' 'IPv4 route domain - port'
+Assert-Equal $d2.RouteDomain '10' 'IPv4 route domain - ID extrait'
+
+$d3 = ConvertFrom-F5Destination '/Common/10.1.2.3:any'
+Assert-Equal $d3.Port $null 'IPv4 port any -> null'
+
+$d4 = ConvertFrom-F5Destination '/App/2001:db8::1.443'
+Assert-Equal $d4.Partition 'App' 'IPv6 - partition'
+Assert-Equal $d4.IpAddress '2001:db8::1' 'IPv6 - IP'
+Assert-Equal $d4.Port '443' 'IPv6 - port'
+
+$d5 = ConvertFrom-F5Destination '/App/2001:db8::1%20.443'
+Assert-Equal $d5.IpAddress '2001:db8::1' 'IPv6 route domain - IP nettoyée'
+Assert-Equal $d5.RouteDomain '20' 'IPv6 route domain - ID extrait'
+Assert-Equal $d5.Port '443' 'IPv6 route domain - port'
+
+$d6 = ConvertFrom-F5Destination '/Common/::.any'
+Assert-Equal $d6.IpAddress '::' 'IPv6 ::.any - IP'
+Assert-Equal $d6.Port $null 'IPv6 ::.any - port null'
+
+$d7 = ConvertFrom-F5Destination '/Common/myapp.app/10.1.2.3:443'
+Assert-Equal $d7.Partition 'Common' 'iApp IPv4 - partition'
+Assert-Equal $d7.IpAddress '10.1.2.3' 'iApp IPv4 - IP nettoyée'
+Assert-Equal $d7.Port '443' 'iApp IPv4 - port'
+
+$d8 = ConvertFrom-F5Destination '/Prod/web.app/2001:db8::9%12.8443'
+Assert-Equal $d8.Partition 'Prod' 'iApp IPv6 route domain - partition'
+Assert-Equal $d8.IpAddress '2001:db8::9' 'iApp IPv6 route domain - IP nettoyée'
+Assert-Equal $d8.RouteDomain '12' 'iApp IPv6 route domain - ID extrait'
+Assert-Equal $d8.Port '8443' 'iApp IPv6 route domain - port'
+
+Assert-Equal (ConvertTo-F5RestPath '/Common/pol_routing') '~Common~pol_routing' 'ConvertTo-F5RestPath standard'
+Assert-Equal (ConvertTo-F5RestPath '/Prod/app.app/pol_routing') '~Prod~app.app~pol_routing' 'ConvertTo-F5RestPath iApp'
+
+Write-Host "`n=== 3. Parsing stats F5 ===" -ForegroundColor Cyan
+$mockStats = [PSCustomObject]@{
+    entries = [PSCustomObject]@{
+        'https://localhost/mgmt/tm/ltm/virtual/~Common~vs_web/stats' = [PSCustomObject]@{
+            nestedStats = [PSCustomObject]@{
+                entries = [PSCustomObject]@{
+                    tmName = [PSCustomObject]@{ description = '/Common/vs_web' }
+                    'status.availabilityState' = [PSCustomObject]@{ description = 'offline' }
+                    'status.enabledState'      = [PSCustomObject]@{ description = 'enabled' }
+                    'status.statusReason'      = [PSCustomObject]@{ description = 'No pool members available' }
+                }
+            }
+        }
+    }
+}
+$statsMap = ConvertFrom-F5Stats -StatsResponse $mockStats
+Assert-True ($statsMap.ContainsKey('/Common/vs_web')) 'Stats indexées par tmName.description'
+Assert-Equal $statsMap['/Common/vs_web'].AvailabilityState 'offline' 'AvailabilityState extrait'
+Assert-Equal $statsMap['/Common/vs_web'].EnabledState 'enabled' 'EnabledState extrait'
+Assert-Equal $statsMap['/Common/vs_web'].StatusReason 'No pool members available' 'StatusReason extrait'
+
+Write-Host "`n=== 4. Extraction VS pools (default + LTM policy + iRules + dynamic warning + forwarding filter) ===" -ForegroundColor Cyan
+$f5Warnings = [System.Collections.Generic.List[string]]::new()
+$mockPolicies = @(
+    [PSCustomObject]@{
+        fullPath = '/Common/pol_routing'
+        subPath  = ''
+        rulesReference = [PSCustomObject]@{
+            items = @(
+                [PSCustomObject]@{
+                    actionsReference = [PSCustomObject]@{
+                        items = @(
+                            [PSCustomObject]@{ pool = '/Common/pool_policy' }
+                        )
+                    }
+                }
+            )
+        }
+    }
+)
+$mockRules = @(
+    [PSCustomObject]@{
+        fullPath = '/Common/irule_routing'
+        apiAnonymous = @"
+when HTTP_REQUEST {
+    # pool /Common/pool_commented_out
+    log local0. "pool down for maintenance"
+    log local0. "pool `$should_not_warn"
+    if { [HTTP::uri] starts_with "/api" } {
+        pool pool_irule_static
+    } elseif { [HTTP::uri] starts_with "/inline" } { { pool pool_inline }
+    } elseif { [HTTP::uri] starts_with "/semi" } {
+        HTTP::uri "/"; pool "/App/pool_semi"
+    } elseif { [HTTP::uri] starts_with "/quoted" } {
+        pool "/App/pool_quoted"
+    } else {
+        pool `$target_pool
+    }
+}
+"@
+    }
+)
+$mockPools = @(
+    [PSCustomObject]@{
+        fullPath = '/Common/pool_default'; name = 'pool_default'; partition = 'Common'
+        membersReference = [PSCustomObject]@{ items = @(
+            [PSCustomObject]@{ fullPath = '/Common/10.0.0.10:443'; name = '10.0.0.10:443'; address = '10.0.0.10%5' }
+        ) }
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/pool_policy'; name = 'pool_policy'; partition = 'Common'
+        membersReference = [PSCustomObject]@{ items = @() }
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/pool_irule_static'; name = 'pool_irule_static'; partition = 'Common'
+        membersReference = [PSCustomObject]@{ items = @() }
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/pool_inline'; name = 'pool_inline'; partition = 'Common'
+        membersReference = [PSCustomObject]@{ items = @() }
+    },
+    [PSCustomObject]@{
+        fullPath = '/App/pool_semi'; name = 'pool_semi'; partition = 'App'
+        membersReference = [PSCustomObject]@{ items = @() }
+    },
+    [PSCustomObject]@{
+        fullPath = '/App/pool_quoted'; name = 'pool_quoted'; partition = 'App'
+        membersReference = [PSCustomObject]@{ items = @() }
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/pool_orphan'; name = 'pool_orphan'; partition = 'Common'
+        membersReference = [PSCustomObject]@{ items = @() }
+    }
+)
+$mockVs = @(
+    [PSCustomObject]@{
+        fullPath = '/Common/vs_web'; name = 'vs_web'; partition = 'Common'
+        destination = '/Common/10.1.2.3:443'; pool = '/Common/pool_default'
+        policiesReference = [PSCustomObject]@{ items = @( [PSCustomObject]@{ fullPath = '/Common/pol_routing' } ) }
+        rules = @('/Common/irule_routing')
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/vs_ipfwd'; name = 'vs_ipfwd'; partition = 'Common'
+        destination = '/Common/0.0.0.0:0'; ipForward = $true
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/vs_l2fwd'; name = 'vs_l2fwd'; partition = 'Common'
+        destination = '/Common/0.0.0.0:0'; l2Forward = $true
+    }
+)
+
+$inv = ConvertFrom-F5LtmData -VirtualServers $mockVs -VirtualStats $mockStats -Pools $mockPools -Policies $mockPolicies -Rules $mockRules -Warnings $f5Warnings
+Assert-Equal $inv.VirtualServers.Count 1 'VS ipForward et l2Forward exclus'
+Assert-Equal $inv.SkippedForwardingCount 2 'Compteur forwarding exclus = 2'
+Assert-Equal $inv.Pools.Count 7 'Tous les pools inclus (y compris pool orphelin)'
+Assert-Equal $inv.Pools[0].Members[0].IpAddress '10.0.0.10' 'Route domain retiré de IP membre'
+Assert-Equal $inv.Pools[0].Members[0].RouteDomain '5' 'Route domain conservé dans propriété dédiée'
+
+$vsPools = @($inv.VirtualServers[0].Pools)
+Assert-True ($vsPools -contains '/Common/pool_default') 'Pool par défaut détecté'
+Assert-True ($vsPools -contains '/Common/pool_policy') 'Pool LTM Policy détecté'
+Assert-True ($vsPools -contains '/Common/pool_irule_static') 'Pool iRule statique détecté'
+Assert-True ($vsPools -contains '/Common/pool_inline') 'Pool iRule inline après { détecté'
+Assert-True ($vsPools -contains '/App/pool_semi') 'Pool iRule après ; détecté'
+Assert-True ($vsPools -contains '/App/pool_quoted') 'Pool iRule entre guillemets détecté'
+Assert-True ($vsPools -notcontains '/Common/pool_commented_out') 'Pool commenté ignoré'
+Assert-True ($vsPools -notcontains '/Common/down') 'Faux positif log "pool down" ignoré'
+Assert-True (@($f5Warnings | Where-Object { $_ -like '*dynamique*' }).Count -eq 1) 'Warning émis uniquement pour pool $target_pool (pas log)'
+
+Write-Host "`n=== 5. Nommage CI, correlation_id & mapping statuts ===" -ForegroundColor Cyan
+Assert-Equal (Format-SnowCiName -Name 'vs_web' -Partition 'Common') 'vs_web' 'Partition Common sans préfixe'
+Assert-Equal (Format-SnowCiName -Name '/Common/pool_web' -Partition 'Common') 'pool_web' 'Partition Common retire un éventuel /Common/ initial'
+Assert-Equal (Format-SnowCiName -Name 'vs_web' -Partition 'Prod') 'Prod/vs_web' 'Partition != Common avec préfixe'
+
+$n1 = ConvertFrom-F5NodeName 'hWEB01-PRD_192.0.2.10'
+Assert-Equal $n1.Hostname 'WEB01-PRD' 'h<hostname>_<ip> extrait hostname'
+Assert-Equal $n1.IpAddress '192.0.2.10' 'h<hostname>_<ip> extrait IP'
+Assert-Equal $n1.Matched $true 'h<hostname>_<ip> Matched = true'
+
+$n2 = ConvertFrom-F5NodeName 'hSRV_WEB_01_10.0.0.5'
+Assert-Equal $n2.Hostname 'SRV_WEB_01' 'h<hostname>_<ip> préserve les underscores internes du hostname'
+
+$n3 = ConvertFrom-F5NodeName 'hNormalHost'
+Assert-Equal $n3.Hostname 'hNormalHost' 'Nom commençant par h sans _<ip> inchangé'
+Assert-Equal $n3.Matched $false 'Nom commençant par h sans _<ip> Matched = false'
+
+$mH = ConvertFrom-F5PoolMember ([PSCustomObject]@{ fullPath = '/Common/hWEB01-PRD_192.0.2.10:443'; name = 'hWEB01-PRD_192.0.2.10:443'; address = 'any6' })
+Assert-Equal $mH.NodeName 'WEB01-PRD' 'ConvertFrom-F5PoolMember normalise NodeName h<hostname>_<ip>'
+Assert-Equal $mH.IpAddress '192.0.2.10' 'ConvertFrom-F5PoolMember récupère IP depuis h<hostname>_<ip> si address=any6'
+
+$hWarnings = [System.Collections.Generic.List[string]]::new()
+$hRes = Resolve-SnowPoolMembers -Pools @([PSCustomObject]@{ FullPath = '/Common/web_prd_pool'; Members = @($mH) }) `
+    -ServerRecordsByName @([PSCustomObject]@{ sys_id = 'ci_web1'; name = 'WEB01-PRD'; fqdn = 'web01-prd.example.com'; sys_class_name = 'cmdb_ci_linux_server' }) `
+    -Warnings $hWarnings
+Assert-True (@($hRes.PoolToMemberCis['/Common/web_prd_pool']) -contains 'ci_web1') 'Membre h<hostname>_<ip> résolu par hostname extrait'
+Assert-Equal (Format-CorrelationId -F5Fqdn 'F5-PROD.Example.com' -Type 'vs' -FullPath '/Common/vs_web') 'f5:f5-prod.example.com:vs:/Common/vs_web' 'correlation_id normalisé en minuscules'
+
+$stOnline = ConvertTo-SnowStatus -AvailabilityState 'available' -EnabledState 'enabled'
+Assert-Equal $stOnline.OperationalStatus '1' 'Available/Enabled -> operational_status=1'
+Assert-True ($null -eq $stOnline.PSObject.Properties['InstallStatus']) 'InstallStatus absent du mapping'
+
+$stOffline = ConvertTo-SnowStatus -AvailabilityState 'offline' -EnabledState 'enabled'
+Assert-Equal $stOffline.OperationalStatus '1' 'Offline healthcheck reste Operational (1)'
+
+$stDisabled = ConvertTo-SnowStatus -AvailabilityState 'offline' -EnabledState 'disabled'
+Assert-Equal $stDisabled.OperationalStatus '2' 'Disabled admin -> operational_status=2'
+
+$stRetired = ConvertTo-SnowStatus -Disappeared
+Assert-Equal $stRetired.OperationalStatus '6' 'Disparu -> Retired (operational_status=6)'
+
+Write-Host "`n=== 6. Résolution membres (IP directe, IP secondaire, fallback nom, ambigu, introuvable) ===" -ForegroundColor Cyan
+$mWarnings = [System.Collections.Generic.List[string]]::new()
+$testPools = @(
+    [PSCustomObject]@{
+        FullPath = '/Common/p_test'
+        Members  = @(
+            [PSCustomObject]@{ Name = '10.0.0.1:443'; IpAddress = '10.0.0.1'; NodeName = 'srv1' },
+            [PSCustomObject]@{ Name = '10.0.0.2:443'; IpAddress = '10.0.0.2'; NodeName = 'srv2' },
+            [PSCustomObject]@{ Name = '10.0.0.3:443'; IpAddress = '10.0.0.3'; NodeName = 'srv3.example.com' },
+            [PSCustomObject]@{ Name = '10.0.0.4:443'; IpAddress = '10.0.0.4'; NodeName = 'ambig' },
+            [PSCustomObject]@{ Name = '10.0.0.5:443'; IpAddress = '10.0.0.5'; NodeName = 'unknown' }
+        )
+    }
+)
+$mRes = Resolve-SnowPoolMembers -Pools $testPools `
+    -ServerRecordsByIp @( [PSCustomObject]@{ sys_id = 'ci_srv1'; name = 'srv1'; ip_address = '10.0.0.1'; sys_class_name = 'cmdb_ci_linux_server' } ) `
+    -CloudRecordsByIp @( [PSCustomObject]@{ sys_id = 'ci_amb1'; name = 'amb1'; ip_address = '10.0.0.4'; sys_class_name = 'cmdb_ci_cmp_resource' },
+                         [PSCustomObject]@{ sys_id = 'ci_amb2'; name = 'amb2'; ip_address = '10.0.0.4'; sys_class_name = 'cmdb_ci_cmp_resource' } ) `
+    -IpAddressRecords @( [PSCustomObject]@{ ip_address = '10.0.0.2'; 'nic.cmdb_ci' = 'ci_srv2' } ) `
+    -SecondaryValidatedCis @( [PSCustomObject]@{ sys_id = 'ci_srv2'; name = 'srv2'; sys_class_name = 'cmdb_ci_win_server' } ) `
+    -ServerRecordsByName @( [PSCustomObject]@{ sys_id = 'ci_srv3'; name = 'srv3'; fqdn = 'srv3.example.com'; sys_class_name = 'cmdb_ci_linux_server' } ) `
+    -Warnings $mWarnings
+
+$resolvedIds = @($mRes.PoolToMemberCis['/Common/p_test'])
+Assert-Equal $resolvedIds.Count 3 '3 membres résolus (IP directe + IP secondaire + fallback FQDN)'
+Assert-True ($resolvedIds -contains 'ci_srv1' -and $resolvedIds -contains 'ci_srv2' -and $resolvedIds -contains 'ci_srv3') 'Bons sys_ids sélectionnés'
+Assert-Equal $mRes.AmbiguousCount 1 '1 membre ambigu détecté et ignoré'
+Assert-Equal $mRes.UnresolvedCount 1 '1 membre introuvable détecté et ignoré'
+
+Write-Host "`n=== 7. Diff CMDB, adoption, retrait scopé par partition & protection Business Service ===" -ForegroundColor Cyan
+$relTypes = [PSCustomObject]@{ DependsOnSysId = 'rel_dep'; HostedOnSysId = 'rel_host' }
+$f5Ci = [PSCustomObject]@{ SysId = 'ci_f5'; Name = 'f5-prod.example.com'; ClassName = 'cmdb_ci_netgear' }
+
+$planInv = [PSCustomObject]@{
+    PartitionFilter = @('Prod')
+    Pools = @(
+        [PSCustomObject]@{ FullPath = '/Prod/p_adopt'; Name = 'p_adopt'; Partition = 'Prod'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
+    )
+    VirtualServers = @(
+        [PSCustomObject]@{ FullPath = '/Prod/vs_active'; Name = 'vs_active'; Partition = 'Prod'; IpAddress = '10.10.1.1'; Port = '443'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Prod/p_adopt') }
+    )
+}
+$planMemberRes = [PSCustomObject]@{
+    PoolToMemberCis  = @{ '/Prod/p_adopt' = @('ci_srv1') }
+    ResolvedCiSysIds = [System.Collections.Generic.HashSet[string]]::new([string[]]@('ci_srv1'), [System.StringComparer]::OrdinalIgnoreCase)
+    CiMetaBySysId    = @{ 'ci_srv1' = [PSCustomObject]@{ SysId = 'ci_srv1'; Name = 'srv1'; ClassName = 'cmdb_ci_linux_server' } }
+}
+
+$existingPools = @(
+    [PSCustomObject]@{ sys_id = 'p_gone_prod'; name = 'Prod/p_gone'; correlation_id = 'f5:f5-prod.example.com:pool:/Prod/p_gone'; load_balancer = 'ci_f5'; operational_status = '1' },
+    [PSCustomObject]@{ sys_id = 'p_other_part'; name = 'Dev/p_dev'; correlation_id = 'f5:f5-prod.example.com:pool:/Dev/p_dev'; load_balancer = 'ci_f5'; operational_status = '1' },
+    [PSCustomObject]@{ sys_id = 'p_legacy_unprefixed'; name = 'p_legacy'; correlation_id = ''; load_balancer = 'ci_f5'; operational_status = '1' }
+)
+$adoptablePools = @(
+    [PSCustomObject]@{ sys_id = 'p_adopt_id'; name = 'Prod/p_adopt'; correlation_id = ''; load_balancer = ''; discovery_source = ''; operational_status = '1'; short_description = '' }
+)
+$existingServices = @(
+    [PSCustomObject]@{ sys_id = 'svc_active_id'; name = 'Prod/vs_active'; correlation_id = 'f5:f5-prod.example.com:vs:/Prod/vs_active'; load_balancer = 'ci_f5'; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = 'F5 VS Prod/vs_active [availability=available; enabled=enabled]'; ip_address = '10.10.1.1'; port = '443' }
+)
+$existingRels = @(
+    # Business service -> LB service (NE DOIT JAMAIS ETRE SUPPRIME)
+    [PSCustomObject]@{ sys_id = 'r_bs'; parent = 'bs_env_1'; child = 'svc_active_id'; type = 'rel_dep'; 'child.sys_class_name' = 'cmdb_ci_lb_service' },
+    # Lien obsolète LB service -> ancien LB pool (DOIT ETRE SUPPRIME)
+    [PSCustomObject]@{ sys_id = 'r_obs_pool'; parent = 'svc_active_id'; child = 'p_gone_prod'; type = 'rel_dep'; 'child.sys_class_name' = 'cmdb_ci_lb_pool' },
+    # Lien obsolète LB pool -> serveur (DOIT ETRE SUPPRIME)
+    [PSCustomObject]@{ sys_id = 'r_obs_srv'; parent = 'p_gone_prod'; child = 'ci_old_srv'; type = 'rel_dep'; 'child.sys_class_name' = 'cmdb_ci_linux_server' },
+    # Lien sortant sur un pool d'une AUTRE partition (NE DOIT PAS ETRE SUPPRIME avec -Partition Prod)
+    [PSCustomObject]@{ sys_id = 'r_dev_keep'; parent = 'p_other_part'; child = 'ci_dev_srv'; type = 'rel_dep'; 'child.sys_class_name' = 'cmdb_ci_linux_server' },
+    # Lien Hosted on::Hosts vers F5 (DOIT ETRE CONSERVE)
+    [PSCustomObject]@{ sys_id = 'r_host_keep'; parent = 'svc_active_id'; child = 'ci_f5'; type = 'rel_host'; 'child.sys_class_name' = 'cmdb_ci_netgear' }
+)
+
+$plan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $planInv -RelTypes $relTypes -MemberResolution $planMemberRes `
+    -ExistingPools $existingPools -AdoptablePools $adoptablePools -ExistingServices $existingServices -ExistingRelations $existingRels
+
+$adoptPoolAction = @($plan.PoolActions | Where-Object { $_.Action -eq 'AdoptUpdate' -and $_.SysId -eq 'p_adopt_id' })
+Assert-True ($adoptPoolAction.Count -eq 1) 'Pool préexistant sans correlation_id adopté'
+Assert-True (-not $adoptPoolAction[0].Fields.ContainsKey('install_status')) 'AdoptUpdate ne touche jamais install_status'
+
+$retirePoolAction = @($plan.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'p_gone_prod' })
+Assert-True ($retirePoolAction.Count -eq 1) 'Pool disparu de la partition filtrée retiré'
+Assert-True (-not $retirePoolAction[0].Fields.ContainsKey('install_status')) 'Retire ne touche jamais install_status'
+Assert-Equal $retirePoolAction[0].Fields['operational_status'] '6' 'Retire positionne operational_status=6'
+Assert-True (@($plan.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'p_other_part' }).Count -eq 0) 'Pool d''une autre partition NON retiré'
+Assert-True (@($plan.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'p_legacy_unprefixed' }).Count -eq 0) 'Pool legacy sans préfixe ni correlation_id NON retiré sous filtre partition'
+
+$deletedRelIds = @($plan.RelDeleteActions | ForEach-Object { $_.RelSysId })
+Assert-True ($deletedRelIds -notcontains 'r_bs') 'Relation Business service -> LB service JAMAIS supprimée'
+Assert-True ($deletedRelIds -notcontains 'r_dev_keep') 'Relation hors partition filtrée NON supprimée'
+Assert-True ($deletedRelIds -notcontains 'r_host_keep') 'Relation Hosted on::Hosts conservée'
+Assert-True ($deletedRelIds -contains 'r_obs_pool') 'Relation obsolète LB service -> LB pool supprimée'
+Assert-True ($deletedRelIds -contains 'r_obs_srv') 'Relation obsolète LB pool -> Server supprimée'
+
+$createdRelDescs = @($plan.RelCreateActions | ForEach-Object { "$($_.ParentKey)|$($_.TypeSysId)|$($_.ChildKey)" })
+Assert-True ($createdRelDescs -contains 'svc_active_id|rel_dep|p_adopt_id') 'Nouvelle relation LB service -> LB pool planifiée'
+Assert-True ($createdRelDescs -contains 'p_adopt_id|rel_dep|ci_srv1') 'Nouvelle relation LB pool -> Server planifiée'
+
+# Vérification absence totale de /Common/ dans name, short_description et descriptions de relations pour la partition Common
+$commonInv = [PSCustomObject]@{
+    PartitionFilter = @()
+    Pools = @(
+        [PSCustomObject]@{ FullPath = '/Common/p_common'; Name = 'p_common'; Partition = 'Common'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
+    )
+    VirtualServers = @(
+        [PSCustomObject]@{ FullPath = '/Common/vs_common'; Name = 'vs_common'; Partition = 'Common'; IpAddress = '10.10.2.1'; Port = '443'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Common/p_common') }
+    )
+}
+$commonMemberRes = [PSCustomObject]@{
+    PoolToMemberCis  = @{ '/Common/p_common' = @('ci_srv1') }
+    ResolvedCiSysIds = [System.Collections.Generic.HashSet[string]]::new([string[]]@('ci_srv1'), [System.StringComparer]::OrdinalIgnoreCase)
+    CiMetaBySysId    = @{ 'ci_srv1' = [PSCustomObject]@{ SysId = 'ci_srv1'; Name = 'srv1'; ClassName = 'cmdb_ci_linux_server' } }
+}
+$commonPlan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $commonInv -RelTypes $relTypes -MemberResolution $commonMemberRes
+Assert-Equal $commonPlan.PoolActions[0].Fields['name'] 'p_common' 'Pool Common name sans /Common/'
+Assert-True ($commonPlan.PoolActions[0].Fields['short_description'] -notmatch '/Common/') 'Pool Common short_description sans /Common/'
+Assert-Equal $commonPlan.ServiceActions[0].Fields['name'] 'vs_common' 'VS Common name sans /Common/'
+Assert-True ($commonPlan.ServiceActions[0].Fields['short_description'] -notmatch '/Common/') 'VS Common short_description sans /Common/'
+Assert-True (@($commonPlan.RelCreateActions | Where-Object { $_.Description -match '/Common/' }).Count -eq 0) 'Descriptions relations Common sans /Common/'
+
+Write-Host "`n=== 8. Export rapports (HTML / JSON / CSV) en mode -WhatIf ===" -ForegroundColor Cyan
+$tempReportDir = Join-Path ([System.IO.Path]::GetTempPath()) "f5-snow-report-test-$([Guid]::NewGuid().ToString('N'))"
+try {
+    $sampleReport = [PSCustomObject]@{
+        Timestamp    = '2026-12-22T19:30:00+01:00'
+        F5Fqdn       = 'f5-test.example.com'
+        F5HostCi     = [PSCustomObject]@{ SysId = 'ci_f5'; Name = 'f5-test.example.com'; ClassName = 'cmdb_ci_netgear' }
+        SnowInstance = 'https://mycompany.service-now.com'
+        WhatIf       = $true
+        Partition    = @('Prod')
+        Summary      = [PSCustomObject]@{ Applied = 0; Skipped = 0; WhatIf = 1; Failed = 0; Warnings = 1 }
+        Outcomes     = @(
+            [PSCustomObject]@{ Type = 'Pool'; Action = 'Create'; Target = 'Prod/p_<tag>'; Details = 'operational_status=1'; Status = 'WhatIf'; SysId = ''; Error = '' }
+        )
+        Warnings     = @('Warning avec <caractere> & special')
+    }
+
+    $prevWhatIf = $WhatIfPreference
+    try {
+        $WhatIfPreference = $true
+        $htmlPath = Export-SyncReport -ReportPath (Join-Path $tempReportDir 'sub\report.html') -ReportData $sampleReport
+        $jsonPath = Export-SyncReport -ReportPath (Join-Path $tempReportDir 'sub\report.json') -ReportData $sampleReport
+        $csvPath  = Export-SyncReport -ReportPath (Join-Path $tempReportDir 'sub\report.csv') -ReportData $sampleReport
+    }
+    finally {
+        $WhatIfPreference = $prevWhatIf
+    }
+
+    Assert-True (Test-Path -LiteralPath $htmlPath) 'Rapport HTML écrit même avec $WhatIfPreference=$true'
+    Assert-True (Test-Path -LiteralPath $jsonPath) 'Rapport JSON écrit même avec $WhatIfPreference=$true'
+    Assert-True (Test-Path -LiteralPath $csvPath) 'Rapport CSV écrit même avec $WhatIfPreference=$true'
+
+    $htmlContent = Get-Content -LiteralPath $htmlPath -Raw -Encoding utf8
+    Assert-True ($htmlContent -match '<html') 'HTML valide généré'
+    Assert-True ($htmlContent -match 'f5-test\.example\.com') 'HTML contient le FQDN F5'
+    Assert-True ($htmlContent -match 'SIMULATION \(-WhatIf\)') 'HTML contient le badge -WhatIf'
+    Assert-True ($htmlContent -match 'Prod/p_&lt;tag&gt;') 'HTML échappe correctement les balises dans Outcomes'
+    Assert-True ($htmlContent -match 'Warning avec &lt;caractere&gt; &amp; special') 'HTML échappe correctement les Warnings'
+}
+finally {
+    if (Test-Path -LiteralPath $tempReportDir) {
+        Remove-Item -LiteralPath $tempReportDir -Recurse -Force -WhatIf:$false -Confirm:$false
+    }
+}
+
+Write-Host "`n==================== RESULTAT TESTS ====================" -ForegroundColor Cyan
+Write-Host "PASS : $script:Passed | FAIL : $script:Failed"
+if ($script:Failed -gt 0) {
+    Write-Host "Échecs :" -ForegroundColor Red
+    foreach ($f in $script:Failures) { Write-Host "  - $f" -ForegroundColor Red }
+    exit 1
+}
+exit 0

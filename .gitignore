@@ -1,0 +1,29 @@
+# Dossiers de sortie, rapports et logs
+output/
+outputs/
+reports/
+logs/
+*.log
+
+# Fichiers de rapports générés
+*.csv
+*.json
+
+# Identifiants, secrets et certificats
+.env
+.env.*
+*.clixml
+*.cred
+*.pfx
+*.pem
+*.key
+*.cer
+
+# Windows / OneDrive / éditeurs
+Thumbs.db
+desktop.ini
+*.tmp
+*.bak
+.DS_Store
+.vscode/
+.idea/
