@@ -523,6 +523,114 @@ $urlInv = [PSCustomObject]@{
 $urlPlan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $urlInv -RelTypes $relTypes -MemberResolution $commonMemberRes
 Assert-Equal $urlPlan.ServiceActions[0].Fields['input_url'] 'https://192.0.2.20' 'New-SyncPlan renseigne input_url sur cmdb_ci_lb_service'
 
+Write-Host "`n=== 11. Membres de pool de classe Load Balancer Service (cmdb_ci_lb_service) ===" -ForegroundColor Cyan
+$epExplicit = Get-SnowLbServiceEndpointInfo -Record ([PSCustomObject]@{ sys_id = 'lb_1'; name = 'vip-https'; ip_address = '10.10.1.50'; port = '8443'; input_url = 'https://api.example.com:8443'; sys_class_name = 'cmdb_ci_lb_service' })
+Assert-Equal $epExplicit.IpAddress '10.10.1.50' 'Endpoint info extrait ip_address'
+Assert-Equal $epExplicit.Port '8443' 'Endpoint info extrait port explicite'
+Assert-Equal $epExplicit.UrlHost 'api.example.com' 'Endpoint info extrait host d''input_url'
+
+$epHttpsDef = Get-SnowLbServiceEndpointInfo -Record ([PSCustomObject]@{ sys_id = 'lb_2'; name = 'vip-443'; ip_address = ''; port = ''; input_url = 'https://10.10.1.50'; sys_class_name = 'cmdb_ci_lb_service' })
+Assert-Equal $epHttpsDef.IpAddress '10.10.1.50' 'Endpoint info fallback IP depuis input_url'
+Assert-Equal $epHttpsDef.Port '443' 'Endpoint info déduit port 443 pour https://'
+
+$epHttpDef = Get-SnowLbServiceEndpointInfo -Record ([PSCustomObject]@{ sys_id = 'lb_3'; name = 'vip-80'; ip_address = '10.10.1.50'; port = '0'; input_url = 'http://web.example.com'; sys_class_name = 'cmdb_ci_lb_service' })
+Assert-Equal $epHttpDef.Port '80' 'Endpoint info déduit port 80 pour http:// (port=0)'
+
+$epAll = Get-SnowLbServiceEndpointInfo -Record ([PSCustomObject]@{ sys_id = 'lb_4'; name = 'vip-ha'; ip_address = '10.10.1.60'; port = ''; input_url = 'all://10.10.1.60'; sys_class_name = 'cmdb_ci_lb_service' })
+Assert-Equal $epAll.Port '' 'Endpoint info conserve port vide (wildcard) pour all://'
+
+$epIpv6 = Get-SnowLbServiceEndpointInfo -Record ([PSCustomObject]@{ sys_id = 'lb_5'; name = 'vip-v6'; ip_address = ''; port = ''; input_url = 'https://[2001:db8::50]:9443'; sys_class_name = 'cmdb_ci_lb_service' })
+Assert-Equal $epIpv6.IpAddress '2001:db8::50' 'Endpoint info extrait IPv6 depuis input_url'
+Assert-Equal $epIpv6.Port '9443' 'Endpoint info extrait port IPv6'
+
+$lbRecsIp = @(
+    [PSCustomObject]@{ sys_id = 'lbs_443'; name = 'vip-app-443'; ip_address = '10.10.1.50'; port = '443'; input_url = 'https://10.10.1.50'; sys_class_name = 'cmdb_ci_lb_service' },
+    [PSCustomObject]@{ sys_id = 'lbs_80'; name = 'vip-app-80'; ip_address = '10.10.1.50'; port = '80'; input_url = 'http://10.10.1.50'; sys_class_name = 'cmdb_ci_lb_service' },
+    [PSCustomObject]@{ sys_id = 'lbs_ha'; name = 'vip-ha'; ip_address = '10.10.1.60'; port = ''; input_url = 'all://10.10.1.60'; sys_class_name = 'cmdb_ci_lb_service' },
+    [PSCustomObject]@{ sys_id = 'lbs_single'; name = 'vip-single'; ip_address = '10.10.1.70'; port = '8080'; input_url = 'http://10.10.1.70:8080'; sys_class_name = 'cmdb_ci_lb_service' },
+    [PSCustomObject]@{ sys_id = 'lbs_prio'; name = 'vip-prio'; ip_address = '10.10.1.80'; port = '443'; input_url = 'https://10.10.1.80'; sys_class_name = 'cmdb_ci_lb_service' }
+)
+$lbRecsName = @(
+    [PSCustomObject]@{ sys_id = 'lbs_host_exact'; name = 'rule-api'; ip_address = '10.10.2.10'; port = '443'; input_url = 'https://api.example.com'; sys_class_name = 'cmdb_ci_lb_service' },
+    [PSCustomObject]@{ sys_id = 'lbs_host_other'; name = 'rule-my-api'; ip_address = '10.10.2.11'; port = '443'; input_url = 'https://my-api.example.com'; sys_class_name = 'cmdb_ci_lb_service' }
+)
+$srvPrio = @(
+    [PSCustomObject]@{ sys_id = 'srv_prio'; name = 'srv01'; ip_address = '10.10.1.80'; sys_class_name = 'cmdb_ci_linux_server' }
+)
+$lbMemberPools = @(
+    [PSCustomObject]@{ FullPath = '/Common/p_443'; Members = @([PSCustomObject]@{ Name = '10.10.1.50:443'; IpAddress = '10.10.1.50'; Port = '443'; NodeName = '' }) },
+    [PSCustomObject]@{ FullPath = '/Common/p_mismatch'; Members = @([PSCustomObject]@{ Name = '10.10.1.50:8080'; IpAddress = '10.10.1.50'; Port = '8080'; NodeName = '' }) },
+    [PSCustomObject]@{ FullPath = '/Common/p_ha'; Members = @([PSCustomObject]@{ Name = '10.10.1.60:8443'; IpAddress = '10.10.1.60'; Port = '8443'; NodeName = '' }) },
+    [PSCustomObject]@{ FullPath = '/Common/p_ambig'; Members = @([PSCustomObject]@{ Name = '10.10.1.50:0'; IpAddress = '10.10.1.50'; Port = '0'; NodeName = '' }) },
+    [PSCustomObject]@{ FullPath = '/Common/p_single'; Members = @([PSCustomObject]@{ Name = '10.10.1.70:0'; IpAddress = '10.10.1.70'; Port = ''; NodeName = '' }) },
+    [PSCustomObject]@{ FullPath = '/Common/p_prio'; Members = @([PSCustomObject]@{ Name = '10.10.1.80:443'; IpAddress = '10.10.1.80'; Port = '443'; NodeName = '' }) },
+    [PSCustomObject]@{ FullPath = '/Common/p_host'; Members = @([PSCustomObject]@{ Name = 'api.example.com:443'; IpAddress = ''; Port = '443'; NodeName = 'api.example.com' }) }
+)
+$lbMemberWarnings = [System.Collections.Generic.List[string]]::new()
+$lbMRes = Resolve-SnowPoolMembers -Pools $lbMemberPools `
+    -ServerRecordsByIp $srvPrio `
+    -LbServiceRecordsByIp $lbRecsIp `
+    -LbServiceRecordsByName $lbRecsName `
+    -Warnings $lbMemberWarnings
+
+Assert-Equal ($lbMRes.PoolToMemberCis['/Common/p_443'] -join ',') 'lbs_443' 'IP+port désambiguïse 10.10.1.50:443 vs :80'
+Assert-Equal $lbMRes.PoolToMemberCis['/Common/p_mismatch'].Count 0 'Port explicite 8080 ne matche ni :80 ni :443'
+Assert-Equal ($lbMRes.PoolToMemberCis['/Common/p_ha'] -join ',') 'lbs_ha' 'Fallback wildcard port vide (all://) matche 8443'
+Assert-Equal $lbMRes.PoolToMemberCis['/Common/p_ambig'].Count 0 'Port 0 avec 2 LB services sur même IP -> ambiguïté'
+Assert-Equal ($lbMRes.PoolToMemberCis['/Common/p_single'] -join ',') 'lbs_single' 'Port vide avec 1 seul LB service sur même IP -> résolu'
+Assert-Equal ($lbMRes.PoolToMemberCis['/Common/p_prio'] -join ',') 'srv_prio' 'Priorité : cmdb_ci_server gagne sur cmdb_ci_lb_service'
+Assert-Equal ($lbMRes.PoolToMemberCis['/Common/p_host'] -join ',') 'lbs_host_exact' 'Match exact par host d''input_url (pas de faux positif my-api)'
+Assert-True ($lbMRes.AmbiguousCount -eq 1) 'AmbiguousCount = 1 pour port 0 sur 2 LB services'
+Assert-True ($lbMRes.UnresolvedCount -eq 1) 'UnresolvedCount = 1 pour port 8080 absent'
+
+# New-SyncPlan : création lien LB pool -> LB service, suppression lien obsolète, anti-boucle 2 sauts
+$cycWarnings = [System.Collections.Generic.List[string]]::new()
+$cycInv = [PSCustomObject]@{
+    PartitionFilter = @()
+    Pools = @(
+        [PSCustomObject]@{ FullPath = '/Common/p_chain'; Name = 'p_chain'; Partition = 'Common'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() },
+        [PSCustomObject]@{ FullPath = '/Common/p_loop'; Name = 'p_loop'; Partition = 'Common'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
+    )
+    VirtualServers = @(
+        [PSCustomObject]@{ FullPath = '/Common/vs_front'; Name = 'vs_front'; Partition = 'Common'; IpAddress = '192.0.2.90'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Common/p_chain') },
+        [PSCustomObject]@{ FullPath = '/Common/vs_loop'; Name = 'vs_loop'; Partition = 'Common'; IpAddress = '192.0.2.91'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Common/p_loop') }
+    )
+}
+$cycExistingPools = @(
+    [PSCustomObject]@{ sys_id = 'p_chain_id'; name = 'p_chain'; correlation_id = 'f5:f5-prod.example.com:pool:/common/p_chain'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = '' },
+    [PSCustomObject]@{ sys_id = 'p_loop_id'; name = 'p_loop'; correlation_id = 'f5:f5-prod.example.com:pool:/common/p_loop'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = '' }
+)
+$cycExistingSvcs = @(
+    [PSCustomObject]@{ sys_id = 'vs_front_id'; name = 'vs_front'; correlation_id = 'f5:f5-prod.example.com:vs:/common/vs_front'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = ''; ip_address = '192.0.2.90'; port = '443'; input_url = 'https://192.0.2.90' },
+    [PSCustomObject]@{ sys_id = 'vs_loop_id'; name = 'vs_loop'; correlation_id = 'f5:f5-prod.example.com:vs:/common/vs_loop'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = ''; ip_address = '192.0.2.91'; port = '443'; input_url = 'https://192.0.2.91' }
+)
+$cycExistingRels = @(
+    [PSCustomObject]@{ sys_id = 'r_keep_svc'; parent = 'vs_front_id'; child = 'p_chain_id'; type = $relTypes.DependsOnSysId; 'child.sys_class_name' = 'cmdb_ci_lb_pool' },
+    [PSCustomObject]@{ sys_id = 'r_keep_bs'; parent = 'bs_1'; child = 'vs_front_id'; type = $relTypes.DependsOnSysId; 'child.sys_class_name' = 'cmdb_ci_lb_service' },
+    [PSCustomObject]@{ sys_id = 'r_obs_lbs'; parent = 'p_chain_id'; child = 'lbs_old_target'; type = $relTypes.DependsOnSysId; 'child.sys_class_name' = 'cmdb_ci_lb_service' }
+)
+$cycMemberRes = [PSCustomObject]@{
+    PoolToMemberCis   = @{
+        '/Common/p_chain' = @('lbs_443')
+        '/Common/p_loop'  = @('vs_loop_id')
+    }
+    ResolvedCiSysIds  = [System.Collections.Generic.HashSet[string]]::new([string[]]@('lbs_443', 'vs_loop_id'), [System.StringComparer]::OrdinalIgnoreCase)
+    CiMetaBySysId     = @{
+        'lbs_443'    = [PSCustomObject]@{ SysId = 'lbs_443'; Name = 'vip-app-443'; ClassName = 'cmdb_ci_lb_service' }
+        'vs_loop_id' = [PSCustomObject]@{ SysId = 'vs_loop_id'; Name = 'vs_loop'; ClassName = 'cmdb_ci_lb_service' }
+    }
+    UnresolvedMembers = @()
+}
+$cycPlan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $cycInv -RelTypes $relTypes -MemberResolution $cycMemberRes `
+    -ExistingPools $cycExistingPools -ExistingServices $cycExistingSvcs -ExistingRelations $cycExistingRels -Warnings $cycWarnings
+
+Assert-True (@($cycPlan.RelCreateActions | Where-Object { $_.ParentKey -eq 'p_chain_id' -and $_.ChildKey -eq 'lbs_443' }).Count -eq 1) 'New-SyncPlan crée la relation LB pool -> LB service'
+Assert-True (@($cycPlan.RelCreateActions | Where-Object { $_.ParentKey -eq 'p_loop_id' -and $_.ChildKey -eq 'vs_loop_id' }).Count -eq 0) 'New-SyncPlan bloque la boucle 2 sauts vs_loop -> p_loop -> vs_loop'
+Assert-True (@($cycWarnings | Where-Object { $_ -like '*circulaire*' }).Count -eq 1) 'New-SyncPlan émet un avertissement de boucle circulaire évitée'
+Assert-True (@($cycPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -contains 'r_obs_lbs') 'New-SyncPlan supprime le lien obsolète LB pool -> LB service'
+Assert-True (@($cycPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -notcontains 'r_keep_svc') 'New-SyncPlan préserve le lien actif LB service -> LB pool'
+Assert-True (@($cycPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -notcontains 'r_keep_bs') 'New-SyncPlan préserve le lien Business service -> LB service'
+
 Write-Host "`n==================== RESULTAT TESTS ====================" -ForegroundColor Cyan
 Write-Host "PASS : $script:Passed | FAIL : $script:Failed"
 if ($script:Failed -gt 0) {

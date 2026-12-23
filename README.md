@@ -1,122 +1,132 @@
-# Sync-F5ToServiceNow
+# F5 & Azure Load Balancer → ServiceNow CMDB
 
-Script PowerShell 7+ permettant de synchroniser les **LB Services** (Virtual Servers), **LB Pools** et leurs **relations CMDB** depuis un load balancer **F5 BIG-IP LTM** vers **ServiceNow** (Table API + OAuth2 PKCE).
+Scripts PowerShell 7+ permettant de synchroniser les **LB Services**, **LB Pools** et leurs **relations CMDB** vers **ServiceNow** (Table API + OAuth2 PKCE) depuis :
+- **F5 BIG-IP LTM** : [Sync-F5ToServiceNow.ps1](Sync-F5ToServiceNow.ps1)
+- **Azure Load Balancer (L4) & Application Gateway (L7)** : [Sync-AzureLbToServiceNow.ps1](Sync-AzureLbToServiceNow.ps1)
 
-## Prérequis
+Les deux scripts partagent le même moteur ServiceNow / CMDB / Reporting dans [lib/SnowCmdbSync.psm1](lib/SnowCmdbSync.psm1).
+
+## Prérequis communs
 
 - **PowerShell 7+** (`pwsh`)
-- Accès réseau HTTPS vers :
-  - le F5 BIG-IP LTM (`https://<F5Fqdn>/mgmt/...`)
-  - l'instance ServiceNow (`https://<instance>.service-now.com`)
-- **Application OAuth2 ServiceNow** configurée en **Public Client** avec :
+- Accès HTTPS vers l'instance ServiceNow (`https://<instance>.service-now.com`)
+- **Application OAuth2 ServiceNow** configurée en **Public Client** :
   - Flux : **Authorization Code + PKCE** (`S256`)
-  - Redirect URI : `http://localhost:8400/callback` (ou une autre URL passée via `-RedirectUri`)
-- **Droits ServiceNow** pour l'utilisateur authentifié :
+  - Redirect URI : `http://localhost:8400/callback` (ou autre URL via `-RedirectUri`)
+- **Droits ServiceNow** :
   - Lecture / Création / Mise à jour : `cmdb_ci_lb_service`, `cmdb_ci_lb_pool`
   - Lecture / Création / Suppression : `cmdb_rel_ci`
-  - Lecture : `cmdb_rel_type`, `cmdb_ci_netgear`, `cmdb_ci_cmp_resource`, `cmdb_ci_server`, `cmdb_ci_ip_address` (et `sys_choice` en option pour résoudre les choix de `Load balancing method`)
+  - Lecture : `cmdb_rel_type`, `cmdb_ci_netgear`, `cmdb_ci_cmp_resource`, `cmdb_ci_cloud_load_balancer`, `cmdb_ci_server`, `cmdb_ci_ip_address` (et `cmdb_ci_lb_service` pour les membres de type LB service ; `sys_choice` / `sys_dictionary` en option pour résoudre `load_balancing_method`)
 
-> **Note Windows** : `HttpListener` sur `http://localhost:<port>/callback/` fonctionne généralement sans droits administrateur. Si une erreur ACL survient, exécutez une fois en administrateur :
+> **Note Windows** : `HttpListener` sur `http://localhost:<port>/callback/` fonctionne généralement sans droits administrateur. Si une erreur ACL survient :
 > ```powershell
 > netsh http add urlacl url=http://localhost:8400/callback/ user="$env:USERDOMAIN\$env:USERNAME"
 > ```
 
+### Prérequis additionnels F5
+- Accès HTTPS vers `https://<F5Fqdn>/mgmt/...` et identifiants TMOS (`Get-Credential` ou `-F5Credential`).
+
+### Prérequis additionnels Azure
+- Modules PowerShell : `Az.Accounts`, `Az.ResourceGraph` (et `Az.Network` en best-effort pour les NICs VMSS Uniform).
+- Compte Azure avec rôle **Reader** sur les souscriptions ciblées : le script réutilise le contexte `Az.Accounts` existant, détecte automatiquement un token expiré (ou un changement de `-TenantId`), et relance `Connect-AzAccount` même en mode `-WhatIf` sans prompt de sélection de souscription (`LoginExperienceV2` désactivé temporairement au scope `Process`, ou `-SubscriptionId[0]` si fourni). La session Azure reste active dans le shell à la fin du script. Utilisez `-UseDeviceAuthentication` pour forcer une connexion par Device Code.
+
 ## Modèle CMDB synchronisé
 
-### Classes de CIs
+### Classes de CIs & clés d'unicité
 
-| Objet F5 | Classe ServiceNow | Clé d'unicité (`correlation_id`) |
-|---|---|---|
-| Virtual Server (hors `ipForward`/`l2Forward`) | `cmdb_ci_lb_service` | `f5:<fqdn>:vs:<fullPath>` |
-| Pool (tous, y compris orphelins) | `cmdb_ci_lb_pool` | `f5:<fqdn>:pool:<fullPath>` |
+| Source | Objet | Classe ServiceNow | `name` | `correlation_id` |
+|---|---|---|---|---|
+| F5 LTM | Virtual Server (hors `ipForward`/`l2Forward`) | `cmdb_ci_lb_service` | `<nom>` (`Common`) ou `<part>/<nom>` | `f5:<fqdn>:vs:<fullPath>` |
+| F5 LTM | Pool (tous, y compris orphelins) | `cmdb_ci_lb_pool` | `<nom>` (`Common`) ou `<part>/<nom>` | `f5:<fqdn>:pool:<fullPath>` |
+| Azure LB L4 | `loadBalancingRules` (incl. HA Ports, hors NAT/Outbound) | `cmdb_ci_lb_service` | `<lbName>/<ruleName>` | `azure:<lbId>:rule:<rule>` |
+| Azure LB L4 | `backendAddressPools` (y compris orphelins) | `cmdb_ci_lb_pool` | `<lbName>/<poolName>` | `azure:<lbId>:pool:<pool>` |
+| Azure AppGw L7 | `requestRoutingRules` (`Basic`/`PathBasedRouting`, hors redirections) | `cmdb_ci_lb_service` | `<appGwName>/<ruleName>` | `azure:<agwId>:rule:<rule>` |
+| Azure AppGw L7 | `backendAddressPools` (y compris orphelins) | `cmdb_ci_lb_pool` | `<appGwName>/<poolName>` | `azure:<agwId>:pool:<pool>` |
 
-- Le champ `name` vaut `<nom>` pour la partition `/Common` et `<partition>/<nom>` pour les autres partitions.
-- Le champ `load_balancer` référence le CI de l'appliance F5 (recherché dans l'ordre : `cmdb_ci_netgear` → `cmdb_ci_cmp_resource` → `cmdb_ci_server`).
-- Sur `cmdb_ci_lb_service`, `ip_address`, `port` et `input_url` sont renseignés (`https://` si profil Client SSL, `http://` si profil HTTP sans Client SSL, sinon `<ipProtocol>://`, crochets `[ipv6]` pour IPv6, et omission des ports par défaut `:443`/`:80`).
-- Le champ standard **Load balancing method** (`load_balance_method` ou `load_balancing_method`) sur `cmdb_ci_lb_pool` est rempli à partir des choix actifs dans `sys_choice` (avec fallback sur les libellés standards OOB si `sys_choice` est vide ou inaccessible).
-- Le champ `discovery_source` est positionné à `F5-LTM-Sync` (personnalisable via `-DiscoverySource`).
-- Si un CI préexistant du même `name` existe sans `correlation_id` et sans conflit, il est **adopté** automatiquement (évite les doublons).
+- **`load_balancer` (lookup parent)** :
+  - F5 : `cmdb_ci_netgear` → `cmdb_ci_cmp_resource` → `cmdb_ci_server` (arrêt si introuvable).
+  - Azure : recherche par `name` dans `cmdb_ci_cmp_resource` → `cmdb_ci_cloud_load_balancer` (si introuvable ou ambigu : warning + skip de ce LB sans retrait de ses CIs).
+- **`input_url`** :
+  - F5 : `https://` si profil Client SSL, `http://` si profil HTTP sans Client SSL, sinon `<ipProtocol>://` (ports `:443`/`:80` omis, `[ipv6]` entre crochets).
+  - Azure AppGw : `https://` ou `http://` avec le 1er `hostName` non-wildcard si multi-site, sinon IP frontend résolue.
+  - Azure LB L4 : `<protocol>://<frontendIp>[:port]` (`all://<ip>` pour les règles HA Ports).
+- **`load_balancing_method` (`cmdb_ci_lb_pool`)** :
+  - F5 : colonne auto-détectée (`load_balancing_method` / `load_balance_method`), mappage des 19 algorithmes F5 via `sys_choice` (fallback direct sur la valeur F5/OOB avec tirets, ex. `dynamic-ratio-member`).
+  - Azure AppGw : `round-robin` (via `sys_choice` / fallback OOB).
+  - Azure LB L4 : laissé vide (`loadDistribution` tracé dans `short_description`).
+- **Adoption** : si un CI préexistant sans `correlation_id` correspond de façon unique (même `name` ou nom court sur le même `load_balancer`), il est adopté automatiquement pour éviter les doublons.
 
 ### Relations (`cmdb_rel_ci`)
 
-| Parent | Type | Enfant | Géré par le script |
+| Parent | Type | Enfant | Géré par les scripts |
 |---|---|---|---|
 | `Business service` | `Depends on::Used by` | `LB service` | **Non — jamais modifié ni supprimé** |
-| `LB service` | *(champ `load_balancer`)* | Appliance F5 | Aucune relation `cmdb_rel_ci` créée (lien porté par le champ `load_balancer`) |
+| `LB service` | *(champ `load_balancer`)* | Appliance F5 / Azure LB | Aucune relation `cmdb_rel_ci` créée |
 | `LB service` | `Depends on::Used by` | `LB pool` | Oui (création + suppression obsolètes) |
-| `LB pool` | `Depends on::Used by` | `Server` / `Cloud resource` | Oui (création + suppression obsolètes) |
+| `LB pool` | `Depends on::Used by` | `Server` / `Cloud resource` / `LB service` | Oui (création + suppression obsolètes) |
 
-La détection des pools rattachés à un Virtual Server couvre :
-1. la propriété `pool` par défaut du VS,
-2. les **LTM Policies** publiées attachées au VS,
-3. les **iRules** attachées au VS (les références statiques sont extraites ; les références dynamiques comme `pool $var` génèrent un warning).
+Les membres de pools sont résolus dans l'ordre :
+1. IP directe (`cmdb_ci_server` / `cmdb_ci_cmp_resource`) ou IP secondaire (`cmdb_ci_ip_address`),
+2. `cmdb_ci_lb_service` par IP + port cible (désambiguïsation automatique si plusieurs VIP/règles partagent la même IP sur des ports distincts ; fallback sur port vide/wildcard type `all://`),
+3. nom / FQDN du node (`cmdb_ci_server` / `cmdb_ci_cmp_resource` ; la convention F5 `h<hostname>_<ip>` est automatiquement normalisée en `<hostname>`, avec récupération de `<ip>` si `address` vaut `any6`),
+4. `cmdb_ci_lb_service` par `name` exact ou host exact d'`input_url` (+ désambiguïsation port).
 
-Les membres de pools sont résolus dans l'ordre : IP directe (`cmdb_ci_server` / `cmdb_ci_cmp_resource`) → IP secondaire (`cmdb_ci_ip_address`) → nom/FQDN du node (la convention F5 `h<hostname>_<ip>` est automatiquement normalisée en `<hostname>`, avec récupération de `<ip>` si `address` vaut `any6`). Tout membre introuvable ou ambigu est ignoré avec un avertissement.
+Les `cmdb_ci_lb_service` créés ou dont l'endpoint (`ip_address`/`port`/`input_url`) est mis à jour dans la même exécution sont également résolus automatiquement (ex. App Gateway → Azure LB interne). Les boucles circulaires à 2 sauts (`LB service -> LB pool -> même LB service`) sont bloquées avec un avertissement. Tout membre introuvable ou ambigu est ignoré avec un avertissement.
 
-### Mapping des statuts
+### Mapping des statuts (`operational_status` uniquement)
 
-Seul le champ `operational_status` est utilisé (aucun filtre ni écriture sur `install_status`).
+| Source / État | `operational_status` |
+|---|---|
+| F5 `enabled` (même si `offline` healthcheck) / AppGw `Running` / Azure LB `Succeeded` | `1` (Operational) |
+| F5 `disabled` / AppGw `Stopped`/`Stopping`/`Failed` / Azure LB `Failed` | `2` (Non-Operational) |
+| Disparu de la source (dans le périmètre filtré) | `6` (Retired) |
 
-| État F5 | `operational_status` | Détail |
-|---|---|---|
-| Présent & `enabled` (même si `offline` healthcheck) | `1` (Operational) | `availability`/`enabled`/`reason` tracés dans `short_description` |
-| Présent & `disabled` (ou `disabled-by-parent`) | `2` (Non-Operational) | Idem |
-| Disparu du F5 | `6` (Retired) | Non destructif (limité aux partitions filtrées si `-Partition` est actif) |
+## Utilisation
 
-## Paramètres
-
-| Paramètre | Obligatoire | Défaut | Description |
-|---|---|---|---|
-| `-F5Fqdn` | Oui | — | FQDN du F5 BIG-IP LTM |
-| `-F5Credential` | Non | Invite `Get-Credential` | Identifiants F5 (`PSCredential`) |
-| `-SnowInstance` | Oui | — | Nom court (`mycompany`), FQDN ou URL ServiceNow |
-| `-SnowClientId` | Oui | — | Client ID OAuth2 (PKCE) ServiceNow |
-| `-RedirectUri` | Non | `http://localhost:8400/callback` | URI de redirection OAuth2 |
-| `-Partition` | Non | Toutes | Filtre sur une ou plusieurs partitions F5 |
-| `-F5HostCiName` | Non | `-F5Fqdn` / nom court | Surcharge pour résoudre le CI de l'appliance F5 |
-| `-F5LoginProvider` | Non | `tmos` | Provider d'authentification F5 |
-| `-DiscoverySource` | Non | `F5-LTM-Sync` | Valeur de `discovery_source` |
-| `-SkipCertificateCheck` | Non | `$false` | Ignore les erreurs TLS du certificat F5 |
-| `-ReportPath` | Non | — | Exporte le bilan en HTML (`.html`/`.htm`), CSV (`.csv`) ou JSON (`.json`), même avec `-WhatIf` |
-| `-Force` | Non | `$false` | Désactive la confirmation interactive (ignoré si `-WhatIf`) |
-| `-WhatIf` / `-Confirm` | Non | `ConfirmImpact = High` | Simulation sans écriture / contrôle des confirmations |
-
-## Exemples d'utilisation
-
-### 1. Simulation complète (`-WhatIf`)
+### F5 BIG-IP LTM (`Sync-F5ToServiceNow.ps1`)
 ```powershell
+# Simulation complète (-WhatIf) avec rapport HTML
 .\Sync-F5ToServiceNow.ps1 `
     -F5Fqdn 'f5-prod.example.com' `
     -SnowInstance 'mycompany' `
-    -SnowClientId 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' `
+    -SnowClientId '<client-id>' `
     -SkipCertificateCheck `
+    -ReportPath '.\output\f5-report.html' `
     -WhatIf
-```
 
-### 2. Exécution réelle avec confirmation interactive (`Oui / Oui pour tout / Non / Non pour tout`)
-```powershell
+# Exécution réelle filtrée sur des partitions (confirmation Oui / Oui pour tout / Non / Non pour tout)
 $cred = Get-Credential
 .\Sync-F5ToServiceNow.ps1 `
     -F5Fqdn 'f5-prod.example.com' `
     -F5Credential $cred `
     -SnowInstance 'mycompany' `
-    -SnowClientId 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' `
-    -SkipCertificateCheck `
-    -ReportPath '.\reports\f5-prod-sync.json'
-```
-
-### 3. Synchronisation ciblée sur une ou plusieurs partitions
-```powershell
-.\Sync-F5ToServiceNow.ps1 `
-    -F5Fqdn 'f5-prod.example.com' `
-    -SnowInstance 'mycompany' `
-    -SnowClientId 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx' `
+    -SnowClientId '<client-id>' `
     -Partition 'Common','Prod' `
-    -ReportPath '.\reports\f5-prod-partitions.csv'
+    -ReportPath '.\output\f5-prod.json'
 ```
 
-## Exécution des tests unitaires
+### Azure Load Balancer & Application Gateway (`Sync-AzureLbToServiceNow.ps1`)
+```powershell
+# Simulation sur toutes les souscriptions accessibles avec rapport HTML
+.\Sync-AzureLbToServiceNow.ps1 `
+    -SnowInstance 'mycompany' `
+    -SnowClientId '<client-id>' `
+    -ReportPath '.\output\azure-report.html' `
+    -WhatIf
+
+# Exécution ciblée sur une souscription, Application Gateways uniquement (option Device Code)
+.\Sync-AzureLbToServiceNow.ps1 `
+    -SnowInstance 'mycompany' `
+    -SnowClientId '<client-id>' `
+    -SubscriptionId '<subscription-id>' `
+    -ResourceType 'ApplicationGateway' `
+    -UseDeviceAuthentication `
+    -ReportPath '.\output\azure-agw.csv'
+```
+
+## Tests unitaires
 
 ```powershell
-pwsh -NoProfile -File .\tests\Test-SyncF5ToServiceNow.ps1
+pwsh -NonInteractive -NoProfile -File .\tests\Test-SyncF5ToServiceNow.ps1
+pwsh -NonInteractive -NoProfile -File .\tests\Test-SyncAzureLbToServiceNow.ps1
 ```
