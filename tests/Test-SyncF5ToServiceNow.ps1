@@ -489,8 +489,8 @@ $lbWarnings = [System.Collections.Generic.List[string]]::new()
 $lbInv = [PSCustomObject]@{
     PartitionFilter = @()
     Pools = @(
-        [PSCustomObject]@{ FullPath = '/Common/p_rr'; Name = 'p_rr'; Partition = 'Common'; LoadBalancingMode = 'round-robin'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() },
-        [PSCustomObject]@{ FullPath = '/Common/p_obs'; Name = 'p_obs'; Partition = 'Common'; LoadBalancingMode = 'observed-member'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
+        [PSCustomObject]@{ FullPath = '/Common/p_rr'; Name = 'p_rr'; Partition = 'Common'; LoadBalancingMode = 'round-robin'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.0.0.1:80'; IpAddress = '10.0.0.1'; Port = '80'; NodeName = '' }) },
+        [PSCustomObject]@{ FullPath = '/Common/p_obs'; Name = 'p_obs'; Partition = 'Common'; LoadBalancingMode = 'observed-member'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.0.0.2:80'; IpAddress = '10.0.0.2'; Port = '80'; NodeName = '' }) }
     )
     VirtualServers = @()
 }
@@ -633,37 +633,50 @@ Assert-True (@($cycPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -cont
 Assert-True (@($cycPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -notcontains 'r_keep_svc') 'New-SyncPlan préserve le lien actif LB service -> LB pool'
 Assert-True (@($cycPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -notcontains 'r_keep_bs') 'New-SyncPlan préserve le lien Business service -> LB service'
 
-Write-Host "`n=== 12. Exclusion des LB Services sans pool identifié ===" -ForegroundColor Cyan
+Write-Host "`n=== 12. Exclusion des LB Services sans pool & LB Pools isolés (vides/orphelins) ===" -ForegroundColor Cyan
 $npWarnings = [System.Collections.Generic.List[string]]::new()
 $npInv = [PSCustomObject]@{
     PartitionFilter = @('Prod')
     Pools = @(
-        [PSCustomObject]@{ FullPath = '/Prod/p_orphan'; Name = 'p_orphan'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
+        [PSCustomObject]@{ FullPath = '/Prod/p_orphan_with_member'; Name = 'p_orphan_with_member'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.99.0.10:80'; IpAddress = '10.99.0.10'; Port = '80'; NodeName = '' }) },
+        [PSCustomObject]@{ FullPath = '/Prod/p_isolated_new'; Name = 'p_isolated_new'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() },
+        [PSCustomObject]@{ FullPath = '/Prod/p_isolated_existing'; Name = 'p_isolated_existing'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() },
+        [PSCustomObject]@{ FullPath = '/Prod/p_with_parent_empty'; Name = 'p_with_parent_empty'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
     )
     VirtualServers = @(
         [PSCustomObject]@{ FullPath = '/Prod/vs_nopool_new'; Name = 'vs_nopool_new'; Partition = 'Prod'; IpAddress = '192.0.2.100'; Port = '80'; IpProtocol = 'tcp'; HasClientSsl = $false; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @() },
         [PSCustomObject]@{ FullPath = '/Prod/vs_nopool_existing'; Name = 'vs_nopool_existing'; Partition = 'Prod'; IpAddress = '192.0.2.101'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @() },
-        [PSCustomObject]@{ FullPath = '/Prod/vs_cross_part'; Name = 'vs_cross_part'; Partition = 'Prod'; IpAddress = '192.0.2.102'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Common/p_external') }
+        [PSCustomObject]@{ FullPath = '/Prod/vs_cross_part'; Name = 'vs_cross_part'; Partition = 'Prod'; IpAddress = '192.0.2.102'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Common/p_external', '/Prod/p_with_parent_empty') }
     )
 }
+$npExistingPools = @(
+    [PSCustomObject]@{ sys_id = 'p_iso_ext_id'; name = 'Prod/p_isolated_existing'; correlation_id = 'f5:f5-prod.example.com:pool:/prod/p_isolated_existing'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = '' }
+)
 $npExistingSvcs = @(
     [PSCustomObject]@{ sys_id = 'vs_np_ext_id'; name = 'Prod/vs_nopool_existing'; correlation_id = 'f5:f5-prod.example.com:vs:/prod/vs_nopool_existing'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = '' }
 )
 $npExistingRels = @(
     [PSCustomObject]@{ sys_id = 'r_np_obs_pool'; parent = 'vs_np_ext_id'; child = 'p_old_id'; type = $relTypes.DependsOnSysId; 'child.sys_class_name' = 'cmdb_ci_lb_pool' },
+    [PSCustomObject]@{ sys_id = 'r_np_obs_srv'; parent = 'p_iso_ext_id'; child = 'srv_old_id'; type = $relTypes.DependsOnSysId; 'child.sys_class_name' = 'cmdb_ci_linux_server' },
     [PSCustomObject]@{ sys_id = 'r_np_keep_bs'; parent = 'bs_np_1'; child = 'vs_np_ext_id'; type = $relTypes.DependsOnSysId; 'child.sys_class_name' = 'cmdb_ci_lb_service' }
 )
 $npPlan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $npInv -RelTypes $relTypes -MemberResolution $commonMemberRes `
-    -ExistingServices $npExistingSvcs -ExistingRelations $npExistingRels -Warnings $npWarnings
+    -ExistingPools $npExistingPools -ExistingServices $npExistingSvcs -ExistingRelations $npExistingRels -Warnings $npWarnings
 
 Assert-Equal $npPlan.SkippedNoPoolServiceCount 2 'SkippedNoPoolServiceCount = 2 (nouveau + existant sans pool)'
+Assert-Equal $npPlan.SkippedIsolatedPoolCount 2 'SkippedIsolatedPoolCount = 2 (nouveau + existant vides/orphelins)'
 Assert-True (@($npPlan.ServiceActions | Where-Object { $_.Name -eq 'Prod/vs_nopool_new' }).Count -eq 0) 'VS sans pool absent de CMDB non créé'
 Assert-True (@($npPlan.ServiceActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'vs_np_ext_id' -and $_.Fields['operational_status'] -eq '6' }).Count -eq 1) 'VS existant sans pool passé en Retired (6)'
 Assert-True (@($npPlan.ServiceActions | Where-Object { $_.Action -eq 'Create' -and $_.Name -eq 'Prod/vs_cross_part' }).Count -eq 1) 'VS avec pool hors filtre partition conservé (détecté à la source)'
-Assert-True (@($npPlan.PoolActions | Where-Object { $_.Action -eq 'Create' -and $_.Name -eq 'Prod/p_orphan' }).Count -eq 1) 'Pool orphelin toujours créé'
+Assert-True (@($npPlan.PoolActions | Where-Object { $_.Action -eq 'Create' -and $_.Name -eq 'Prod/p_orphan_with_member' }).Count -eq 1) 'Pool orphelin avec membre source (même non résolu) conservé'
+Assert-True (@($npPlan.PoolActions | Where-Object { $_.Name -eq 'Prod/p_isolated_new' }).Count -eq 0) 'Pool vide et orphelin non créé'
+Assert-True (@($npPlan.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'p_iso_ext_id' -and $_.Fields['operational_status'] -eq '6' }).Count -eq 1) 'Pool existant devenu vide et orphelin passé en Retired (6)'
+Assert-True (@($npPlan.PoolActions | Where-Object { $_.Action -eq 'Create' -and $_.Name -eq 'Prod/p_with_parent_empty' }).Count -eq 1) 'Pool vide mais référencé par un VS actif conservé'
 Assert-True (@($npPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -contains 'r_np_obs_pool') 'Ancien lien LB service sans pool -> LB pool supprimé'
+Assert-True (@($npPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -contains 'r_np_obs_srv') 'Ancien lien LB pool isolé -> Serveur supprimé'
 Assert-True (@($npPlan.RelDeleteActions | ForEach-Object { $_.RelSysId }) -notcontains 'r_np_keep_bs') 'Lien entrant Business service -> LB service préservé'
 Assert-True (@($npWarnings | Where-Object { $_ -like '*aucun pool identifié*' }).Count -eq 2) '1 avertissement émis par LB service ignoré sans pool'
+Assert-True (@($npWarnings | Where-Object { $_ -like '*aucun LB service parent et aucun membre configuré*' }).Count -eq 2) '1 avertissement émis par LB pool isolé ignoré'
 
 Write-Host "`n==================== RESULTAT TESTS ====================" -ForegroundColor Cyan
 Write-Host "PASS : $script:Passed | FAIL : $script:Failed"

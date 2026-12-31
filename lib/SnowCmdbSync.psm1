@@ -1785,7 +1785,57 @@ function New-SnowCmdbSyncPlan {
         $adoptableServicesByName[$k].Add($rec)
     }
 
+    # Filtrer les LB Services sans aucun pool identifié à la source et indexer les pools référencés
+    $activeDesiredServices = [System.Collections.Generic.List[object]]::new()
+    $referencedPoolKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $skippedNoPoolServiceCount = 0
+    foreach ($svc in $DesiredServices) {
+        if ($null -eq $svc) { continue }
+        $rawPoolKeys = @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @() | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        if ($rawPoolKeys.Count -eq 0) {
+            $skippedNoPoolServiceCount++
+            $Warnings.Add("Service '$($svc.Name)' : aucun pool identifié — ignoré en CMDB.")
+            continue
+        }
+        $activeDesiredServices.Add($svc)
+        foreach ($pk in $rawPoolKeys) {
+            [void]$referencedPoolKeys.Add([string]$pk)
+        }
+    }
+
     # --- PLAN POOLS ---
+    $activeDesiredPools = [System.Collections.Generic.List[object]]::new()
+    $skippedIsolatedPoolCount = 0
+    foreach ($pool in $DesiredPools) {
+        if ($null -eq $pool) { continue }
+        $srcKey = [string]$pool.Key
+        $hasParentService = $referencedPoolKeys.Contains($srcKey)
+
+        $smcProp = Get-ObjectPropertyValue -InputObject $pool -PropertyName 'SourceMemberCount'
+        if ($null -ne $smcProp) {
+            $sourceMemberCount = [int]$smcProp
+        }
+        else {
+            $rawMembers = @(Get-ObjectPropertyValue -InputObject $pool -PropertyName 'Members' -Default @() | Where-Object { $null -ne $_ })
+            if ($rawMembers.Count -gt 0) {
+                $sourceMemberCount = $rawMembers.Count
+            }
+            elseif ($MemberResolution.PoolToMemberCis.ContainsKey($srcKey) -and @($MemberResolution.PoolToMemberCis[$srcKey]).Count -gt 0) {
+                $sourceMemberCount = @($MemberResolution.PoolToMemberCis[$srcKey]).Count
+            }
+            else {
+                $sourceMemberCount = 0
+            }
+        }
+
+        if (-not $hasParentService -and $sourceMemberCount -eq 0) {
+            $skippedIsolatedPoolCount++
+            $Warnings.Add("Pool '$($pool.Name)' : aucun LB service parent et aucun membre configuré — ignoré en CMDB.")
+            continue
+        }
+        $activeDesiredPools.Add($pool)
+    }
+
     $matchedPoolSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $poolKeyBySourceKey = @{}
     $poolNameBySourceKey = @{}
@@ -1795,7 +1845,7 @@ function New-SnowCmdbSyncPlan {
         [void]$managedPoolSysIds.Add($sid)
     }
 
-    foreach ($pool in $DesiredPools) {
+    foreach ($pool in $activeDesiredPools) {
         $srcKey = [string]$pool.Key
         $ciName = [string]$pool.Name
         $shortName = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'ShortName' -Default '')
@@ -1925,19 +1975,6 @@ function New-SnowCmdbSyncPlan {
     }
 
     # --- PLAN SERVICES ---
-    $activeDesiredServices = [System.Collections.Generic.List[object]]::new()
-    $skippedNoPoolServiceCount = 0
-    foreach ($svc in $DesiredServices) {
-        if ($null -eq $svc) { continue }
-        $rawPoolKeys = @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @() | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-        if ($rawPoolKeys.Count -eq 0) {
-            $skippedNoPoolServiceCount++
-            $Warnings.Add("Service '$($svc.Name)' : aucun pool identifié — ignoré en CMDB.")
-            continue
-        }
-        $activeDesiredServices.Add($svc)
-    }
-
     $matchedServiceSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $updatedEndpointSvcSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $serviceKeyBySourceKey = @{}
@@ -2251,7 +2288,7 @@ function New-SnowCmdbSyncPlan {
     }
 
     # 2. LB pool (parent) --[Depends on::Used by]--> Server / Cloud resource / LB service (child)
-    foreach ($pool in $DesiredPools) {
+    foreach ($pool in $activeDesiredPools) {
         $srcKey = [string]$pool.Key
         $pTargetKey = $poolKeyBySourceKey[$srcKey]
         $poolDisplay = [string]$pool.Name
@@ -2364,6 +2401,7 @@ function New-SnowCmdbSyncPlan {
         RelCreateActions          = @($relCreateActions)
         RelDeleteActions          = @($relDeleteActions)
         SkippedNoPoolServiceCount = $skippedNoPoolServiceCount
+        SkippedIsolatedPoolCount  = $skippedIsolatedPoolCount
         Warnings                  = $Warnings
     }
 }

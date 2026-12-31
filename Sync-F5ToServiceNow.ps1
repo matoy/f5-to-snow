@@ -1242,6 +1242,7 @@ function New-SyncPlan {
             OperationalStatus = $status.OperationalStatus
             ShortDescription  = $shortDesc
             LoadBalancingMode = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'LoadBalancingMode' -Default '')
+            SourceMemberCount = @($pool.Members).Count
         })
     }
 
@@ -1423,6 +1424,7 @@ function Write-SyncPlanSummary {
     $svcUpdate = @($Plan.ServiceActions | Where-Object { $_.Action -in @('Update', 'AdoptUpdate') }).Count
     $svcAdopt = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'AdoptUpdate' }).Count
     $svcRetire = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'Retire' }).Count
+    $poolSkippedIsolated = [int](Get-ObjectPropertyValue -InputObject $Plan -PropertyName 'SkippedIsolatedPoolCount' -Default 0)
     $svcSkippedNoPool = [int](Get-ObjectPropertyValue -InputObject $Plan -PropertyName 'SkippedNoPoolServiceCount' -Default 0)
 
     Write-Host "`n==================== PLAN DE SYNCHRONISATION ====================" -ForegroundColor Cyan
@@ -1437,7 +1439,7 @@ function Write-SyncPlanSummary {
         Write-Host "Filtre partitions     : $($Inventory.PartitionFilter -join ', ')"
     }
     Write-Host "-----------------------------------------------------------------"
-    Write-Host "LB Pools (cmdb_ci_lb_pool)       : +$poolCreate créer | ~$poolUpdate MAJ (dont $poolAdopt adoptés) | -$poolRetire retirer"
+    Write-Host "LB Pools (cmdb_ci_lb_pool)       : +$poolCreate créer | ~$poolUpdate MAJ (dont $poolAdopt adoptés) | -$poolRetire retirer | ignorés vides/orphelins : $poolSkippedIsolated"
     Write-Host "LB Services (cmdb_ci_lb_service) : +$svcCreate créer | ~$svcUpdate MAJ (dont $svcAdopt adoptés) | -$svcRetire retirer | ignorés sans pool : $svcSkippedNoPool"
     Write-Host "Relations (cmdb_rel_ci)          : +$($Plan.RelCreateActions.Count) créer | -$($Plan.RelDeleteActions.Count) supprimer"
     Write-Host "Avertissements                   : $($Plan.Warnings.Count)"
