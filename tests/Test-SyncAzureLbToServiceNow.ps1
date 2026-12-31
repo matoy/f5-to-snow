@@ -607,6 +607,19 @@ $npAzRetPool = @($npAzPlan.PoolActions | Where-Object { $_.Action -eq 'Retire' -
 Assert-Equal $npAzRetPool.Fields['operational_status'] '6' 'Azure : pool existant sans membre retiré (6)'
 Assert-Equal $npAzRetPool.FieldChanges['operational_status'].Old '1' 'Azure : FieldChanges Retire pool Old=1'
 Assert-Equal $npAzRetPool.FieldChanges['operational_status'].New '6' 'Azure : FieldChanges Retire pool New=6'
+Assert-True (-not $npAzRetPool.Fields.ContainsKey('discovery_source')) 'Azure : discovery_source omis par défaut sur Retire'
+
+$dsAzPlanOptIn = New-AzureSyncPlan `
+    -Inventory $npAzInv `
+    -LbCiResolution $npAzCiRes `
+    -RelTypes $relTypes `
+    -MemberResolution $npAzMemberRes `
+    -DiscoverySource 'Manual Entry' `
+    -ExistingPools $npAzExistingPools `
+    -ExistingServices $npAzExistingSvcs `
+    -Warnings ([System.Collections.Generic.List[string]]::new())
+$dsAzRetPool = @($dsAzPlanOptIn.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'az_pool_iso_old' })[0]
+Assert-Equal $dsAzRetPool.Fields['discovery_source'] 'Manual Entry' 'Azure : discovery_source inclus si -DiscoverySource est fourni'
 
 Write-Host "`n==================== RESULTAT TESTS AZURE ====================" -ForegroundColor Cyan
 Write-Host "PASS : $script:Passed | FAIL : $script:Failed"

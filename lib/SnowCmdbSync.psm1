@@ -1752,7 +1752,7 @@ function New-SnowCmdbSyncPlan {
         $MemberResolution,
 
         [Parameter(Mandatory = $false)]
-        [string]$DiscoverySource = 'CMDB-LB-Sync',
+        [string]$DiscoverySource = '',
 
         [Parameter(Mandatory = $false)]
         $LbMethodConfig = $null,
@@ -1792,6 +1792,8 @@ function New-SnowCmdbSyncPlan {
 
     $poolActions = [System.Collections.Generic.List[object]]::new()
     $serviceActions = [System.Collections.Generic.List[object]]::new()
+    $hasDiscoverySource = -not [string]::IsNullOrWhiteSpace($DiscoverySource)
+    $discoverySourceClean = if ($hasDiscoverySource) { $DiscoverySource.Trim() } else { '' }
 
     $existingPoolsByCorr = @{}
     $existingPoolsBySysId = @{}
@@ -2299,9 +2301,11 @@ function New-SnowCmdbSyncPlan {
             name               = $ciName
             correlation_id     = $corrId
             load_balancer      = $lbSysId
-            discovery_source   = $DiscoverySource
             operational_status = [string]$pool.OperationalStatus
             short_description  = [string]$pool.ShortDescription
+        }
+        if ($hasDiscoverySource) {
+            $desired['discovery_source'] = $discoverySourceClean
         }
 
         $lbMode = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'LoadBalancingMode' -Default '')
@@ -2370,7 +2374,9 @@ function New-SnowCmdbSyncPlan {
 
         $retireDesired = @{
             operational_status = '6'
-            discovery_source   = $DiscoverySource
+        }
+        if ($hasDiscoverySource) {
+            $retireDesired['discovery_source'] = $discoverySourceClean
         }
         $retireDiff = Get-FieldChangeDetails -ExistingRecord $rec -DesiredFields $retireDesired
 
@@ -2413,9 +2419,11 @@ function New-SnowCmdbSyncPlan {
             name               = $ciName
             correlation_id     = $corrId
             load_balancer      = $lbSysId
-            discovery_source   = $DiscoverySource
             operational_status = [string]$svc.OperationalStatus
             short_description  = [string]$svc.ShortDescription
+        }
+        if ($hasDiscoverySource) {
+            $desired['discovery_source'] = $discoverySourceClean
         }
         if (-not [string]::IsNullOrWhiteSpace($ipAddr)) {
             $desired['ip_address'] = $ipAddr
@@ -2482,7 +2490,9 @@ function New-SnowCmdbSyncPlan {
 
         $retireDesired = @{
             operational_status = '6'
-            discovery_source   = $DiscoverySource
+        }
+        if ($hasDiscoverySource) {
+            $retireDesired['discovery_source'] = $discoverySourceClean
         }
         $retireDiff = Get-FieldChangeDetails -ExistingRecord $rec -DesiredFields $retireDesired
 
@@ -2700,6 +2710,49 @@ function Confirm-SyncAction {
     return $Cmdlet.ShouldProcess($Target, $Action)
 }
 
+function Test-SnowSavedFields {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        $ResultRecord,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$SentFields,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ObjectType,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ObjectName,
+
+        [Parameter(Mandatory = $false)]
+        [System.Collections.Generic.List[string]]$Warnings
+    )
+
+    $mismatches = [System.Collections.Generic.List[string]]::new()
+    if ($null -eq $ResultRecord) {
+        return @($mismatches)
+    }
+
+    foreach ($field in ($SentFields.Keys | Sort-Object)) {
+        $expected = if ($null -eq $SentFields[$field]) { '' } else { [string]$SentFields[$field] }
+        if ([string]::IsNullOrWhiteSpace($expected)) { continue }
+
+        $saved = Get-SnowFieldValue -Record $ResultRecord -FieldName $field
+        if ($null -eq $saved) { $saved = '' }
+
+        if ($saved -cne $expected) {
+            $savedDisp = if ([string]::IsNullOrWhiteSpace($saved)) { '(vide)' } else { $saved }
+            $warnMsg = "ServiceNow n'a pas enregistré '$field' = '$expected' sur le $ObjectType '$ObjectName' (valeur retournée : '$savedDisp') — vérifiez l'ACL d'écriture, la liste de choix ou une Business Rule."
+            if ($null -ne $Warnings) { $Warnings.Add($warnMsg) }
+            Write-Warning $warnMsg
+            $mismatches.Add($field)
+        }
+    }
+
+    return @($mismatches)
+}
+
 function Invoke-SnowSyncPlan {
     [CmdletBinding()]
     param(
@@ -2757,14 +2810,7 @@ function Invoke-SnowSyncPlan {
                 $savedId = $act.SysId
             }
 
-            if ($act.Fields.ContainsKey($LbMethodConfig.FieldName) -and -not [string]::IsNullOrWhiteSpace([string]$act.Fields[$LbMethodConfig.FieldName])) {
-                $savedVal = Get-SnowFieldValue -Record $resp.result -FieldName $LbMethodConfig.FieldName
-                if ([string]::IsNullOrWhiteSpace($savedVal)) {
-                    $warnMsg = "ServiceNow n'a pas enregistré '$($LbMethodConfig.FieldName)' = '$($act.Fields[$LbMethodConfig.FieldName])' sur le pool '$($act.Name)' — vérifiez le nom technique du champ ou la liste de choix."
-                    if ($null -ne $Warnings) { $Warnings.Add($warnMsg) }
-                    Write-Warning $warnMsg
-                }
-            }
+            [void](Test-SnowSavedFields -ResultRecord $resp.result -SentFields $act.Fields -ObjectType 'pool' -ObjectName $act.Name -Warnings $Warnings)
 
             $outcomes.Add([PSCustomObject]@{ Type = 'Pool'; Action = $act.Action; Target = $act.Name; Details = $fieldDetails; Status = 'Applied'; SysId = $savedId; Error = '' })
         }
@@ -2799,9 +2845,11 @@ function Invoke-SnowSyncPlan {
                 $savedId = $newId
             }
             else {
-                Invoke-SnowApi -Session $SnowSession -Path "/api/now/table/$($act.Table)/$($act.SysId)" -Method 'Patch' -Body $act.Fields | Out-Null
+                $resp = Invoke-SnowApi -Session $SnowSession -Path "/api/now/table/$($act.Table)/$($act.SysId)" -Method 'Patch' -Body $act.Fields
                 $savedId = $act.SysId
             }
+
+            [void](Test-SnowSavedFields -ResultRecord $resp.result -SentFields $act.Fields -ObjectType 'service' -ObjectName $act.Name -Warnings $Warnings)
 
             $outcomes.Add([PSCustomObject]@{ Type = 'Service'; Action = $act.Action; Target = $act.Name; Details = $fieldDetails; Status = 'Applied'; SysId = $savedId; Error = '' })
         }

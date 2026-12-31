@@ -51,7 +51,7 @@
     Provider d'authentification F5 iControl REST. Défaut : tmos
 
 .PARAMETER DiscoverySource
-    Valeur renseignée dans le champ discovery_source des CIs créés/mis à jour. Défaut : F5-LTM-Sync
+    Valeur optionnelle renseignée dans le champ discovery_source des CIs créés/mis à jour. Omis par défaut afin d'éviter les boucles de mise à jour si l'ACL ou la liste sys_choice de ServiceNow bloque ce champ.
 
 .PARAMETER SkipCertificateCheck
     Ignore la validation TLS du certificat SSL du F5 BIG-IP (utile pour les certificats auto-signés).
@@ -102,8 +102,7 @@ param(
     [string]$F5LoginProvider = 'tmos',
 
     [Parameter(Mandatory = $false)]
-    [ValidateNotNullOrEmpty()]
-    [string]$DiscoverySource = 'F5-LTM-Sync',
+    [string]$DiscoverySource = '',
 
     [Parameter(Mandatory = $false)]
     [switch]$SkipCertificateCheck,
@@ -1186,7 +1185,7 @@ function New-SyncPlan {
         $MemberResolution,
 
         [Parameter(Mandatory = $false)]
-        [string]$DiscoverySource = 'F5-LTM-Sync',
+        [string]$DiscoverySource = '',
 
         [Parameter(Mandatory = $false)]
         $LbMethodConfig = $null,

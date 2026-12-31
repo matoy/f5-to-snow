@@ -728,6 +728,51 @@ Assert-True ($diffHtml -match "old; desc") 'HTML conserve les points-virgules à
 Assert-True ($diffHtml -match 'new &lt;desc&gt;') 'HTML encode correctement les caractères spéciaux dans new'
 Assert-True ($diffHtml -match '&rarr;') 'HTML affiche la flèche old -> new'
 
+Write-Host "`n=== 13. discovery_source opt-in & vérification post-écriture ===" -ForegroundColor Cyan
+$dsInv = [PSCustomObject]@{
+    PartitionFilter = @()
+    Pools = @(
+        [PSCustomObject]@{ FullPath = '/Common/p_ds'; Name = 'p_ds'; Partition = 'Common'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.10.1.10:80'; IpAddress = '10.10.1.10'; Port = '80'; NodeName = '' }) }
+    )
+    VirtualServers = @()
+}
+$dsMemberRes = [PSCustomObject]@{
+    PoolToMemberCis   = @{ '/Common/p_ds' = @('ci_srv_ds') }
+    ResolvedCiSysIds  = [System.Collections.Generic.HashSet[string]]::new([string[]]@('ci_srv_ds'), [System.StringComparer]::OrdinalIgnoreCase)
+    CiMetaBySysId     = @{ 'ci_srv_ds' = [PSCustomObject]@{ SysId = 'ci_srv_ds'; Name = 'srv-ds'; ClassName = 'cmdb_ci_linux_server' } }
+    UnresolvedMembers = @()
+}
+$dsExistingPool = @(
+    [PSCustomObject]@{ sys_id = 'p_ds_id'; name = 'p_ds'; correlation_id = 'f5:f5-prod.example.com:pool:/Common/p_ds'; load_balancer = $f5Ci.SysId; discovery_source = ''; operational_status = '1'; short_description = 'F5 Pool p_ds [availability=available; enabled=enabled]' }
+)
+$dsPlanDefault = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $dsInv -RelTypes $relTypes -MemberResolution $dsMemberRes -ExistingPools $dsExistingPool
+Assert-Equal $dsPlanDefault.PoolActions.Count 0 'discovery_source omis par défaut -> 0 Update si seul discovery_source est vide'
+
+$dsPlanCreate = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $dsInv -RelTypes $relTypes -MemberResolution $dsMemberRes
+Assert-True (-not $dsPlanCreate.PoolActions[0].Fields.ContainsKey('discovery_source')) 'discovery_source absent du Create par défaut'
+
+$dsPlanOptIn = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $dsInv -RelTypes $relTypes -MemberResolution $dsMemberRes -ExistingPools $dsExistingPool -DiscoverySource 'Manual Entry'
+Assert-Equal $dsPlanOptIn.PoolActions[0].Fields['discovery_source'] 'Manual Entry' 'discovery_source inclus lorsque -DiscoverySource est fourni'
+
+$savedWarnings = [System.Collections.Generic.List[string]]::new()
+$mockResultOk = [PSCustomObject]@{
+    name          = 'p_ds'
+    load_balancer = [PSCustomObject]@{ value = 'ci_f5'; link = 'https://mycompany.service-now.com/api/now/table/cmdb_ci/ci_f5' }
+    port          = '443'
+}
+$mismOk = @(Test-SnowSavedFields -ResultRecord $mockResultOk -SentFields @{ name = 'p_ds'; load_balancer = 'ci_f5'; port = '443' } -ObjectType 'pool' -ObjectName 'p_ds' -Warnings $savedWarnings)
+Assert-Equal $mismOk.Count 0 'Test-SnowSavedFields silencieux quand tous les champs correspondent (incl. référence)'
+Assert-Equal $savedWarnings.Count 0 'Aucun warning quand tous les champs sont enregistrés'
+
+$mockResultDrop = [PSCustomObject]@{
+    name             = 'p_ds'
+    discovery_source = ''
+    input_url        = 'http://192.0.2.1'
+}
+$mismDrop = @(Test-SnowSavedFields -ResultRecord $mockResultDrop -SentFields @{ name = 'p_ds'; discovery_source = 'Manual Entry'; input_url = 'https://192.0.2.1' } -ObjectType 'service' -ObjectName 'vs_ds' -Warnings $savedWarnings)
+Assert-Equal ($mismDrop -join ',') 'discovery_source,input_url' 'Test-SnowSavedFields détecte les champs ignorés ou altérés'
+Assert-Equal $savedWarnings.Count 2 'Test-SnowSavedFields émet 1 warning par champ non enregistré'
+
 Write-Host "`n==================== RESULTAT TESTS ====================" -ForegroundColor Cyan
 Write-Host "PASS : $script:Passed | FAIL : $script:Failed"
 if ($script:Failed -gt 0) {

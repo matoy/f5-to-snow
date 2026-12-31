@@ -58,6 +58,7 @@ Les deux scripts partagent le même moteur ServiceNow / CMDB / Reporting dans [l
 - **LB Pools sans enfant CMDB** : tout `cmdb_ci_lb_pool` n'ayant aucun membre valide résolu en CMDB (0 membre à la source, membres introuvables en CMDB, ou uniquement circulaires/exclus) est ignoré (non créé en CMDB, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec un compteur console et un avertissement par pool ignoré.
 - **LB Services sans pool valide (cascade)** : tout `cmdb_ci_lb_service` n'ayant aucun pool identifié à la source **ou** dont tous les pools ont été exclus faute de membre en CMDB (y compris en chaîne multi-sauts type App Gateway → Azure LB interne) est également ignoré (non créé, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec compteur console et avertissement.
 - **Détail des mises à jour** : dans les rapports (`HTML`/`CSV`/`JSON`), les prompts de confirmation et les résumés console, chaque `Update`, `AdoptUpdate` et `Retire` affiche les champs modifiés sous la forme `champ : 'ancienne valeur' -> 'nouvelle valeur'` (avec `(vide)` si la valeur est vide).
+- **`discovery_source` (opt-in)** : omis par défaut afin d'éviter les boucles de mise à jour lorsque les ACL d'écriture ou la table `sys_choice` de ServiceNow bloquent ce champ. Passez `-DiscoverySource '<valeur>'` pour l'écrire explicitement. Une vérification post-écriture signale par avertissement tout champ envoyé que ServiceNow n'a pas enregistré.
 
 ### Relations (`cmdb_rel_ci`)
 

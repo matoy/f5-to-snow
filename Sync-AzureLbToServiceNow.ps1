@@ -49,7 +49,7 @@
     Utilise l'authentification par Device Code (Connect-AzAccount -UseDeviceAuthentication) lorsque la connexion Azure est requise.
 
 .PARAMETER DiscoverySource
-    Valeur renseignée dans discovery_source des CIs créés/mis à jour. Défaut : Azure-LB-Sync
+    Valeur optionnelle renseignée dans discovery_source des CIs créés/mis à jour. Omis par défaut afin d'éviter les boucles de mise à jour si l'ACL ou la liste sys_choice de ServiceNow bloque ce champ.
 
 .PARAMETER ReportPath
     Chemin optionnel d'export du rapport d'exécution (HTML si .html/.htm, CSV si .csv, sinon JSON).
@@ -98,8 +98,7 @@ param(
     [switch]$UseDeviceAuthentication,
 
     [Parameter(Mandatory = $false)]
-    [ValidateNotNullOrEmpty()]
-    [string]$DiscoverySource = 'Azure-LB-Sync',
+    [string]$DiscoverySource = '',
 
     [Parameter(Mandatory = $false)]
     [string]$ReportPath,
@@ -1615,7 +1614,7 @@ function New-AzureSyncPlan {
         $MemberResolution,
 
         [Parameter(Mandatory = $false)]
-        [string]$DiscoverySource = 'Azure-LB-Sync',
+        [string]$DiscoverySource = '',
 
         [Parameter(Mandatory = $false)]
         $LbMethodConfig = $null,
