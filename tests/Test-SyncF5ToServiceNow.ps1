@@ -492,7 +492,9 @@ $lbInv = [PSCustomObject]@{
         [PSCustomObject]@{ FullPath = '/Common/p_rr'; Name = 'p_rr'; Partition = 'Common'; LoadBalancingMode = 'round-robin'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.0.0.1:80'; IpAddress = '10.0.0.1'; Port = '80'; NodeName = '' }) },
         [PSCustomObject]@{ FullPath = '/Common/p_obs'; Name = 'p_obs'; Partition = 'Common'; LoadBalancingMode = 'observed-member'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.0.0.2:80'; IpAddress = '10.0.0.2'; Port = '80'; NodeName = '' }) }
     )
-    VirtualServers = @()
+    VirtualServers = @(
+        [PSCustomObject]@{ FullPath = '/Common/vs_lb_test'; Name = 'vs_lb_test'; Partition = 'Common'; IpAddress = '192.0.2.30'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Common/p_rr', '/Common/p_obs') }
+    )
 }
 $lbCfg = [PSCustomObject]@{ FieldName = 'load_balance_method'; Choices = $genericChoices }
 $lbMemberRes = [PSCustomObject]@{
@@ -657,7 +659,8 @@ $npInv = [PSCustomObject]@{
         [PSCustomObject]@{ FullPath = '/Prod/p_valid'; Name = 'p_valid'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.10.1.10:80'; IpAddress = '10.10.1.10'; Port = '80'; NodeName = '' }) },
         [PSCustomObject]@{ FullPath = '/Prod/p_no_cmdb'; Name = 'p_no_cmdb'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.99.0.10:80'; IpAddress = '10.99.0.10'; Port = '80'; NodeName = '' }) },
         [PSCustomObject]@{ FullPath = '/Prod/p_empty_new'; Name = 'p_empty_new'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() },
-        [PSCustomObject]@{ FullPath = '/Prod/p_empty_existing'; Name = 'p_empty_existing'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() }
+        [PSCustomObject]@{ FullPath = '/Prod/p_empty_existing'; Name = 'p_empty_existing'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @() },
+        [PSCustomObject]@{ FullPath = '/Prod/p_orphan_with_cmdb'; Name = 'p_orphan_with_cmdb'; Partition = 'Prod'; LoadBalancingMode = ''; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.10.1.11:80'; IpAddress = '10.10.1.11'; Port = '80'; NodeName = '' }) }
     )
     VirtualServers = @(
         [PSCustomObject]@{ FullPath = '/Prod/vs_nopool_new'; Name = 'vs_nopool_new'; Partition = 'Prod'; IpAddress = '192.0.2.100'; Port = '80'; IpProtocol = 'tcp'; HasClientSsl = $false; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @() },
@@ -668,13 +671,17 @@ $npInv = [PSCustomObject]@{
     )
 }
 $npMemberRes = [PSCustomObject]@{
-    PoolToMemberCis   = @{ '/Prod/p_valid' = @('ci_srv_valid') }
+    PoolToMemberCis   = @{
+        '/Prod/p_valid'            = @('ci_srv_valid')
+        '/Prod/p_orphan_with_cmdb' = @('ci_srv_valid')
+    }
     ResolvedCiSysIds  = [System.Collections.Generic.HashSet[string]]::new([string[]]@('ci_srv_valid'), [System.StringComparer]::OrdinalIgnoreCase)
     CiMetaBySysId     = @{ 'ci_srv_valid' = [PSCustomObject]@{ SysId = 'ci_srv_valid'; Name = 'srv-valid'; ClassName = 'cmdb_ci_linux_server' } }
     UnresolvedMembers = @()
 }
 $npExistingPools = @(
-    [PSCustomObject]@{ sys_id = 'p_empty_ext_id'; name = 'Prod/p_empty_existing'; correlation_id = 'f5:f5-prod.example.com:pool:/prod/p_empty_existing'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = '' }
+    [PSCustomObject]@{ sys_id = 'p_empty_ext_id'; name = 'Prod/p_empty_existing'; correlation_id = 'f5:f5-prod.example.com:pool:/prod/p_empty_existing'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = '' },
+    [PSCustomObject]@{ sys_id = 'p_orphan_ext_id'; name = 'Prod/p_orphan_with_cmdb'; correlation_id = 'f5:f5-prod.example.com:pool:/Prod/p_orphan_with_cmdb'; load_balancer = $f5Ci.SysId; operational_status = '1'; short_description = '' }
 )
 $npExistingSvcs = @(
     [PSCustomObject]@{ sys_id = 'vs_cas_ext_id'; name = 'Prod/vs_cascade_existing'; correlation_id = 'f5:f5-prod.example.com:vs:/prod/vs_cascade_existing'; load_balancer = $f5Ci.SysId; discovery_source = 'F5-LTM-Sync'; operational_status = '1'; short_description = '' }
@@ -687,8 +694,11 @@ $npExistingRels = @(
 $npPlan = New-SyncPlan -F5Fqdn 'f5-prod.example.com' -F5HostCi $f5Ci -Inventory $npInv -RelTypes $relTypes -MemberResolution $npMemberRes `
     -ExistingPools $npExistingPools -ExistingServices $npExistingSvcs -ExistingRelations $npExistingRels -Warnings $npWarnings
 
-Assert-Equal $npPlan.SkippedNoMemberPoolCount 3 'SkippedNoMemberPoolCount = 3 (p_no_cmdb + p_empty_new + p_empty_existing)'
+Assert-Equal $npPlan.SkippedPoolCount 4 'SkippedPoolCount = 4 (p_no_cmdb + p_empty_new + p_empty_existing + p_orphan_with_cmdb)'
 Assert-Equal $npPlan.SkippedNoPoolServiceCount 3 'SkippedNoPoolServiceCount = 3 (vs_nopool_new + vs_cascade_new + vs_cascade_existing)'
+Assert-True (@($npPlan.PoolActions | Where-Object { $_.Name -eq 'Prod/p_orphan_with_cmdb' -and $_.Action -eq 'Create' }).Count -eq 0) 'Pool orphelin avec membre CMDB non créé'
+Assert-True (@($npPlan.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'p_orphan_ext_id' -and $_.Fields['operational_status'] -eq '6' }).Count -eq 1) 'Pool existant devenu orphelin (sans VS parent) retiré (6)'
+Assert-True (@($npWarnings | Where-Object { $_ -like '*p_orphan_with_cmdb*aucun LB service parent actif*' }).Count -eq 1) 'Warning explicite pour pool sans LB service parent actif'
 Assert-True (@($npPlan.PoolActions | Where-Object { $_.Name -eq 'Prod/p_no_cmdb' }).Count -eq 0) 'Pool avec membre absent de CMDB non créé'
 Assert-True (@($npPlan.PoolActions | Where-Object { $_.Name -eq 'Prod/p_empty_new' }).Count -eq 0) 'Pool sans membre source non créé'
 $npRetirePool = @($npPlan.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'p_empty_ext_id' })[0]
@@ -734,7 +744,9 @@ $dsInv = [PSCustomObject]@{
     Pools = @(
         [PSCustomObject]@{ FullPath = '/Common/p_ds'; Name = 'p_ds'; Partition = 'Common'; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Members = @([PSCustomObject]@{ Name = '10.10.1.10:80'; IpAddress = '10.10.1.10'; Port = '80'; NodeName = '' }) }
     )
-    VirtualServers = @()
+    VirtualServers = @(
+        [PSCustomObject]@{ FullPath = '/Common/vs_ds'; Name = 'vs_ds'; Partition = 'Common'; IpAddress = '192.0.2.50'; Port = '443'; IpProtocol = 'tcp'; HasClientSsl = $true; HasHttpProfile = $true; Description = ''; ConfigDisabled = $false; AvailabilityState = 'available'; EnabledState = 'enabled'; StatusReason = ''; Pools = @('/Common/p_ds') }
+    )
 }
 $dsMemberRes = [PSCustomObject]@{
     PoolToMemberCis   = @{ '/Common/p_ds' = @('ci_srv_ds') }
@@ -772,6 +784,59 @@ $mockResultDrop = [PSCustomObject]@{
 $mismDrop = @(Test-SnowSavedFields -ResultRecord $mockResultDrop -SentFields @{ name = 'p_ds'; discovery_source = 'Manual Entry'; input_url = 'https://192.0.2.1' } -ObjectType 'service' -ObjectName 'vs_ds' -Warnings $savedWarnings)
 Assert-Equal ($mismDrop -join ',') 'discovery_source,input_url' 'Test-SnowSavedFields détecte les champs ignorés ou altérés'
 Assert-Equal $savedWarnings.Count 2 'Test-SnowSavedFields émet 1 warning par champ non enregistré'
+
+Write-Host "`n=== 14. Extraction F5 APM (Access Profile -> Access Policy -> Macros -> resource-assign -> Pools) ===" -ForegroundColor Cyan
+$apmMockVs = @(
+    [PSCustomObject]@{
+        fullPath = '/Common/vs_portal_https'; name = 'vs_portal_https'; partition = 'Common'
+        destination = '/Common/192.0.2.77:443'; ipProtocol = 'tcp'
+        profilesReference = [PSCustomObject]@{ items = @([PSCustomObject]@{ fullPath = '/Common/ap_portal'; name = 'ap_portal'; partition = 'Common'; context = 'all' }) }
+    }
+)
+$apmMockPools = @(
+    [PSCustomObject]@{ fullPath = '/Common/pool_direct'; name = 'pool_direct'; partition = 'Common'; membersReference = [PSCustomObject]@{ items = @() } },
+    [PSCustomObject]@{ fullPath = '/Common/pool_macro'; name = 'pool_macro'; partition = 'Common'; membersReference = [PSCustomObject]@{ items = @() } },
+    [PSCustomObject]@{ fullPath = '/Common/pool_nested'; name = 'pool_nested'; partition = 'Common'; membersReference = [PSCustomObject]@{ items = @() } },
+    [PSCustomObject]@{ fullPath = '/Common/pool_unused'; name = 'pool_unused'; partition = 'Common'; membersReference = [PSCustomObject]@{ items = @() } }
+)
+$apmMockProfiles = @(
+    [PSCustomObject]@{ fullPath = '/Common/ap_portal'; name = 'ap_portal'; partition = 'Common'; accessPolicy = '/Common/ap_portal' }
+)
+$apmMockPolicies = @(
+    [PSCustomObject]@{
+        fullPath = '/Common/ap_portal'; name = 'ap_portal'; partition = 'Common'
+        macros = @('/Common/macro_app1')
+        items  = @([PSCustomObject]@{ name = 'item_direct'; partition = 'Common' })
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/macro_app1'; name = 'macro_app1'; partition = 'Common'
+        macros = @('/Common/macro_nested')
+        items  = @([PSCustomObject]@{ name = 'item_macro'; partition = 'Common' })
+    },
+    [PSCustomObject]@{
+        fullPath = '/Common/macro_nested'; name = 'macro_nested'; partition = 'Common'
+        macros = @('/Common/macro_app1') # cycle volontaire pour vérifier la protection anti-boucle
+        items  = @([PSCustomObject]@{ name = 'item_nested'; partition = 'Common' })
+    }
+)
+$apmMockItems = @(
+    [PSCustomObject]@{ fullPath = '/Common/item_direct'; name = 'item_direct'; partition = 'Common'; agents = @([PSCustomObject]@{ name = 'ra_direct'; partition = 'Common'; type = 'resource-assign' }) },
+    [PSCustomObject]@{ fullPath = '/Common/item_macro'; name = 'item_macro'; partition = 'Common'; agents = @([PSCustomObject]@{ name = 'ra_macro'; partition = 'Common'; type = 'resource-assign' }, [PSCustomObject]@{ name = 'ad_auth'; partition = 'Common'; type = 'ad-auth' }) },
+    [PSCustomObject]@{ fullPath = '/Common/item_nested'; name = 'item_nested'; partition = 'Common'; agents = @([PSCustomObject]@{ name = 'ra_nested'; partition = 'Common'; type = 'resource-assign' }) }
+)
+$apmMockRa = @(
+    [PSCustomObject]@{ fullPath = '/Common/ra_direct'; name = 'ra_direct'; partition = 'Common'; rules = @([PSCustomObject]@{ pool = '/Common/pool_direct' }) },
+    [PSCustomObject]@{ fullPath = '/Common/ra_macro'; name = 'ra_macro'; partition = 'Common'; rules = @([PSCustomObject]@{ expression = 'expr {1}'; pool = '/Common/pool_macro' }) },
+    [PSCustomObject]@{ fullPath = '/Common/ra_nested'; name = 'ra_nested'; partition = 'Common'; rules = @([PSCustomObject]@{ pool = '/Common/pool_nested' }) }
+)
+$apmInv = ConvertFrom-F5LtmData -VirtualServers $apmMockVs -Pools $apmMockPools `
+    -ApmProfiles $apmMockProfiles -ApmPolicies $apmMockPolicies -ApmPolicyItems $apmMockItems -ApmResourceAssignAgents $apmMockRa
+$apmVsPools = @($apmInv.VirtualServers[0].Pools)
+Assert-Equal $apmVsPools.Count 3 'APM : 3 pools extraits (direct + macro + macro imbriquée avec cycle)'
+Assert-True ($apmVsPools -contains '/Common/pool_direct') 'APM : pool direct détecté'
+Assert-True ($apmVsPools -contains '/Common/pool_macro') 'APM : pool via macro détecté'
+Assert-True ($apmVsPools -contains '/Common/pool_nested') 'APM : pool via macro imbriquée détecté'
+Assert-True ($apmVsPools -notcontains '/Common/pool_unused') 'APM : pool non assigné exclu'
 
 Write-Host "`n==================== RESULTAT TESTS ====================" -ForegroundColor Cyan
 Write-Host "PASS : $script:Passed | FAIL : $script:Failed"

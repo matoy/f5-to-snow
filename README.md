@@ -25,6 +25,7 @@ Les deux scripts partagent le même moteur ServiceNow / CMDB / Reporting dans [l
 
 ### Prérequis additionnels F5
 - Accès HTTPS vers `https://<F5Fqdn>/mgmt/...` et identifiants TMOS (`Get-Credential` ou `-F5Credential`).
+- Détection automatique des pools référencés par : pool par défaut du VS, LTM Policies, iRules statiques, et **F5 APM** (`Access Profile` → `Access Policy` + macros récursives → `policy-item` → `agent/resource-assign` → `rules[].pool`, silencieux si APM n'est pas provisionné).
 
 ### Prérequis additionnels Azure
 - Modules PowerShell : `Az.Accounts`, `Az.ResourceGraph` (et `Az.Network` en best-effort pour les NICs VMSS Uniform).
@@ -55,7 +56,7 @@ Les deux scripts partagent le même moteur ServiceNow / CMDB / Reporting dans [l
   - Azure AppGw : `round-robin` (via `sys_choice` / fallback OOB).
   - Azure LB L4 : laissé vide (`loadDistribution` tracé dans `short_description`).
 - **Adoption** : si un CI préexistant sans `correlation_id` correspond de façon unique (même `name` ou nom court sur le même `load_balancer`), il est adopté automatiquement pour éviter les doublons.
-- **LB Pools sans enfant CMDB** : tout `cmdb_ci_lb_pool` n'ayant aucun membre valide résolu en CMDB (0 membre à la source, membres introuvables en CMDB, ou uniquement circulaires/exclus) est ignoré (non créé en CMDB, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec un compteur console et un avertissement par pool ignoré.
+- **LB Pools sans parent actif ni enfant CMDB** : tout `cmdb_ci_lb_pool` doit posséder **à la fois** au moins un `LB Service` parent actif **et** au moins un membre valide résolu en CMDB. Tout pool orphelin ou sans membre CMDB valide est ignoré (non créé en CMDB, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec un compteur console et un avertissement par pool ignoré.
 - **LB Services sans pool valide (cascade)** : tout `cmdb_ci_lb_service` n'ayant aucun pool identifié à la source **ou** dont tous les pools ont été exclus faute de membre en CMDB (y compris en chaîne multi-sauts type App Gateway → Azure LB interne) est également ignoré (non créé, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec compteur console et avertissement.
 - **Détail des mises à jour** : dans les rapports (`HTML`/`CSV`/`JSON`), les prompts de confirmation et les résumés console, chaque `Update`, `AdoptUpdate` et `Retire` affiche les champs modifiés sous la forme `champ : 'ancienne valeur' -> 'nouvelle valeur'` (avec `(vide)` si la valeur est vide).
 - **`discovery_source` (opt-in)** : omis par défaut afin d'éviter les boucles de mise à jour lorsque les ACL d'écriture ou la table `sys_choice` de ServiceNow bloquent ce champ. Passez `-DiscoverySource '<valeur>'` pour l'écrire explicitement. Une vérification post-écriture signale par avertissement tout champ envoyé que ServiceNow n'a pas enregistré.

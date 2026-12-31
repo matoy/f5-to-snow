@@ -491,7 +491,7 @@ $emptyChainPlan = New-AzureSyncPlan `
     -Warnings $emptyChainWarnings
 Assert-Equal $emptyChainPlan.PoolActions.Count 0 'Cascade multi-sauts : 0 pool créé si le serveur backend final est absent de CMDB'
 Assert-Equal $emptyChainPlan.ServiceActions.Count 0 'Cascade multi-sauts : 0 LB service créé (ILB + AppGw exclus en cascade)'
-Assert-Equal $emptyChainPlan.SkippedNoMemberPoolCount 3 'Cascade multi-sauts : 3 pools exclus'
+Assert-Equal $emptyChainPlan.SkippedPoolCount 3 'Cascade multi-sauts : 3 pools exclus'
 Assert-Equal $emptyChainPlan.SkippedNoPoolServiceCount 4 'Cascade multi-sauts : 4 services exclus'
 
 # LB service existant + nettoyage relation obsolète LB pool -> LB service
@@ -506,8 +506,17 @@ $extExistingRels = @(
     [PSCustomObject]@{ sys_id = 'r_bs_agw'; parent = 'bs_portal'; child = 'ci_agw_pool_s'; type = 'rel_dep'; 'child.sys_class_name' = 'cmdb_ci_lb_pool' },
     [PSCustomObject]@{ sys_id = 'r_obs_ilb'; parent = 'ci_agw_pool_s'; child = 'ci_ilb_rule_old'; type = 'rel_dep'; 'child.sys_class_name' = 'cmdb_ci_lb_service' }
 )
+$extParentSvc = [PSCustomObject]@{
+    Key = (Format-AzureCorrelationId -LbResourceId $agwChainId -ItemType 'rule' -ItemName 'rule-ilb-single')
+    LbResourceId = $agwChainId.ToLowerInvariant(); LbName = 'agw-chain-prd'; ResourceType = 'ApplicationGateway'
+    Name = 'agw-chain-prd/rule-ilb-single'; ShortName = 'rule-ilb-single'
+    CorrelationId = (Format-AzureCorrelationId -LbResourceId $agwChainId -ItemType 'rule' -ItemName 'rule-ilb-single')
+    IpAddress = '198.51.100.10'; Port = '443'; InputUrl = 'https://portal.example.com'
+    OperationalStatus = '1'; StatusSummary = 'state=Running'; Description = 'Azure App Gateway'
+    PoolKeys = @($agwPoolSingle.Key); PoolDisplayMap = @{ $agwPoolSingle.Key = $agwPoolSingle.Name }
+}
 $extPlan = New-AzureSyncPlan `
-    -Inventory ([PSCustomObject]@{ Pools = @($agwPoolSingle); Services = @() }) `
+    -Inventory ([PSCustomObject]@{ Pools = @($agwPoolSingle); Services = @($extParentSvc) }) `
     -LbCiResolution $chainLbCiRes `
     -RelTypes $relTypes `
     -MemberResolution $extMemberRes `
@@ -564,10 +573,12 @@ $npAzCiRes = [PSCustomObject]@{
 $npAzInv = [PSCustomObject]@{
     Pools = @(
         [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-valid'); DisplayName = 'lb-np-prd/pool-valid'; LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/pool-valid'; ShortName = 'pool-valid'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-valid'); OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4 Pool'; LoadBalancingMode = ''; Members = @([PSCustomObject]@{ Name = '10.99.1.20'; IpAddress = '10.99.1.20'; NodeName = '' }) },
+        [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-orphan-cmdb'); DisplayName = 'lb-np-prd/pool-orphan-cmdb'; LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/pool-orphan-cmdb'; ShortName = 'pool-orphan-cmdb'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-orphan-cmdb'); OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4 Pool'; LoadBalancingMode = ''; Members = @([PSCustomObject]@{ Name = '10.99.1.21'; IpAddress = '10.99.1.21'; NodeName = '' }) },
         [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-no-cmdb'); DisplayName = 'lb-np-prd/pool-no-cmdb'; LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/pool-no-cmdb'; ShortName = 'pool-no-cmdb'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-no-cmdb'); OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4 Pool'; LoadBalancingMode = ''; Members = @([PSCustomObject]@{ Name = '10.99.1.10'; IpAddress = '10.99.1.10'; NodeName = '' }) },
         [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-isolated-old'); DisplayName = 'lb-np-prd/pool-isolated-old'; LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/pool-isolated-old'; ShortName = 'pool-isolated-old'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-isolated-old'); OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4 Pool'; LoadBalancingMode = ''; Members = @() }
     )
     Services = @(
+        [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-valid'); LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/rule-valid'; ShortName = 'rule-valid'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-valid'); IpAddress = '192.0.2.203'; Port = '443'; InputUrl = 'tcp://192.0.2.203:443'; OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4'; PoolKeys = @((Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-valid')); PoolDisplayMap = @{} },
         [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-nopool-new'); LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/rule-nopool-new'; ShortName = 'rule-nopool-new'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-nopool-new'); IpAddress = '192.0.2.200'; Port = '80'; InputUrl = 'tcp://192.0.2.200:80'; OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4'; PoolKeys = @(); PoolDisplayMap = @{} },
         [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-cascade-new'); LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/rule-cascade-new'; ShortName = 'rule-cascade-new'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-cascade-new'); IpAddress = '192.0.2.202'; Port = '8443'; InputUrl = 'tcp://192.0.2.202:8443'; OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4'; PoolKeys = @((Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-no-cmdb')); PoolDisplayMap = @{} },
         [PSCustomObject]@{ Key = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-nopool-old'); LbResourceId = $npAzLbId.ToLowerInvariant(); LbName = 'lb-np-prd'; ResourceType = 'LoadBalancer'; Name = 'lb-np-prd/rule-nopool-old'; ShortName = 'rule-nopool-old'; CorrelationId = (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'rule' -ItemName 'rule-nopool-old'); IpAddress = '192.0.2.201'; Port = '443'; InputUrl = 'tcp://192.0.2.201:443'; OperationalStatus = '1'; StatusSummary = 'provisioning=Succeeded'; Description = 'Azure LB L4'; PoolKeys = @(); PoolDisplayMap = @{} }
@@ -581,7 +592,8 @@ $npAzExistingSvcs = @(
 )
 $npAzMemberRes = [PSCustomObject]@{
     PoolToMemberCis   = @{
-        (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-valid') = @('ci_az_srv_valid')
+        (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-valid')       = @('ci_az_srv_valid')
+        (Format-AzureCorrelationId -LbResourceId $npAzLbId -ItemType 'pool' -ItemName 'pool-orphan-cmdb') = @('ci_az_srv_valid')
     }
     ResolvedCiSysIds  = [System.Collections.Generic.HashSet[string]]::new([string[]]@('ci_az_srv_valid'), [System.StringComparer]::OrdinalIgnoreCase)
     CiMetaBySysId     = @{ 'ci_az_srv_valid' = [PSCustomObject]@{ SysId = 'ci_az_srv_valid'; Name = 'az-srv-valid'; ClassName = 'cmdb_ci_linux_server' } }
@@ -597,11 +609,13 @@ $npAzPlan = New-AzureSyncPlan `
     -Warnings $npAzWarnings
 
 Assert-Equal $npAzPlan.SkippedNoPoolServiceCount 3 'Azure : SkippedNoPoolServiceCount = 3'
-Assert-Equal $npAzPlan.SkippedNoMemberPoolCount 2 'Azure : SkippedNoMemberPoolCount = 2'
+Assert-Equal $npAzPlan.SkippedPoolCount 3 'Azure : SkippedPoolCount = 3 (pool-orphan-cmdb + pool-no-cmdb + pool-isolated-old)'
 Assert-True (@($npAzPlan.ServiceActions | Where-Object { $_.Name -eq 'lb-np-prd/rule-nopool-new' }).Count -eq 0) 'Azure : règle sans pool non créée'
 Assert-True (@($npAzPlan.ServiceActions | Where-Object { $_.Name -eq 'lb-np-prd/rule-cascade-new' }).Count -eq 0) 'Azure : règle dont le seul pool est exclu non créée (cascade)'
 Assert-True (@($npAzPlan.ServiceActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'az_svc_np_old' -and $_.Fields['operational_status'] -eq '6' }).Count -eq 1) 'Azure : règle existante sans pool retirée (6)'
-Assert-True (@($npAzPlan.PoolActions | Where-Object { $_.Action -eq 'Create' -and $_.Name -eq 'lb-np-prd/pool-valid' }).Count -eq 1) 'Azure : pool orphelin avec membre résolu en CMDB conservé'
+Assert-True (@($npAzPlan.PoolActions | Where-Object { $_.Action -eq 'Create' -and $_.Name -eq 'lb-np-prd/pool-valid' }).Count -eq 1) 'Azure : pool avec règle parente ET membre CMDB conservé'
+Assert-True (@($npAzPlan.PoolActions | Where-Object { $_.Name -eq 'lb-np-prd/pool-orphan-cmdb' }).Count -eq 0) 'Azure : pool orphelin avec membre CMDB non créé'
+Assert-True (@($npAzWarnings | Where-Object { $_ -like '*pool-orphan-cmdb*aucun LB service parent actif*' }).Count -eq 1) 'Azure : warning explicite pour pool sans règle parente active'
 Assert-True (@($npAzPlan.PoolActions | Where-Object { $_.Name -eq 'lb-np-prd/pool-no-cmdb' }).Count -eq 0) 'Azure : pool sans membre résolu en CMDB non créé'
 $npAzRetPool = @($npAzPlan.PoolActions | Where-Object { $_.Action -eq 'Retire' -and $_.SysId -eq 'az_pool_iso_old' })[0]
 Assert-Equal $npAzRetPool.Fields['operational_status'] '6' 'Azure : pool existant sans membre retiré (6)'

@@ -527,6 +527,118 @@ function Resolve-F5PolicyFullPath {
     return $null
 }
 
+function Get-F5ApmPolicyPools {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [string[]]$StartPolicyPaths = @(),
+
+        [Parameter(Mandatory = $true)]
+        [string]$DefaultPartition,
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$ApmPoliciesByFullPath = @{},
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$ApmPolicyItemsByFullPath = @{},
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$ApmResourceAssignByFullPath = @{},
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$KnownPoolPaths = @{}
+    )
+
+    $resolvedPools = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $visitedPolicies = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $queue = [System.Collections.Generic.Queue[string]]::new()
+
+    foreach ($sp in $StartPolicyPaths) {
+        if ([string]::IsNullOrWhiteSpace($sp)) { continue }
+        $norm = $sp.Trim()
+        if (-not $norm.StartsWith('/')) { $norm = "/$DefaultPartition/$norm" }
+        $queue.Enqueue($norm)
+    }
+
+    while ($queue.Count -gt 0) {
+        $polPath = $queue.Dequeue()
+        if (-not $visitedPolicies.Add($polPath)) { continue }
+        if (-not $ApmPoliciesByFullPath.ContainsKey($polPath)) { continue }
+
+        $pol = $ApmPoliciesByFullPath[$polPath]
+        $polPart = [string](Get-ObjectPropertyValue -InputObject $pol -PropertyName 'partition' -Default $DefaultPartition)
+        if ([string]::IsNullOrWhiteSpace($polPart)) { $polPart = $DefaultPartition }
+
+        # Suivre les macros APM (récursif, protégé contre les cycles par $visitedPolicies)
+        foreach ($macroRef in @(Get-ObjectPropertyValue -InputObject $pol -PropertyName 'macros' -Default @())) {
+            $mPath = [string]$macroRef
+            if ([string]::IsNullOrWhiteSpace($mPath)) { continue }
+            if (-not $mPath.StartsWith('/')) { $mPath = "/$polPart/$mPath" }
+            if (-not $visitedPolicies.Contains($mPath)) {
+                $queue.Enqueue($mPath)
+            }
+        }
+
+        foreach ($itemRef in @(Get-ObjectPropertyValue -InputObject $pol -PropertyName 'items' -Default @())) {
+            if ($null -eq $itemRef) { continue }
+            $piPath = [string](Get-ObjectPropertyValue -InputObject $itemRef -PropertyName 'fullPath' -Default '')
+            if ([string]::IsNullOrWhiteSpace($piPath)) {
+                $iPart = [string](Get-ObjectPropertyValue -InputObject $itemRef -PropertyName 'partition' -Default $polPart)
+                $iName = [string](Get-ObjectPropertyValue -InputObject $itemRef -PropertyName 'name' -Default '')
+                if ([string]::IsNullOrWhiteSpace($iName)) { continue }
+                $piPath = "/$iPart/$iName"
+            }
+            if (-not $ApmPolicyItemsByFullPath.ContainsKey($piPath)) { continue }
+
+            $pi = $ApmPolicyItemsByFullPath[$piPath]
+            $piPart = [string](Get-ObjectPropertyValue -InputObject $pi -PropertyName 'partition' -Default $polPart)
+            if ([string]::IsNullOrWhiteSpace($piPart)) { $piPart = $polPart }
+
+            $piMacro = [string](Get-ObjectPropertyValue -InputObject $pi -PropertyName 'macro' -Default '')
+            if (-not [string]::IsNullOrWhiteSpace($piMacro)) {
+                $mPath = if ($piMacro.StartsWith('/')) { $piMacro.Trim() } else { "/$piPart/$($piMacro.Trim())" }
+                if (-not $visitedPolicies.Contains($mPath)) {
+                    $queue.Enqueue($mPath)
+                }
+            }
+
+            foreach ($agentRef in @(Get-ObjectPropertyValue -InputObject $pi -PropertyName 'agents' -Default @())) {
+                if ($null -eq $agentRef) { continue }
+                $agType = [string](Get-ObjectPropertyValue -InputObject $agentRef -PropertyName 'type' -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($agType) -and $agType -ine 'resource-assign') {
+                    continue
+                }
+                $agPath = [string](Get-ObjectPropertyValue -InputObject $agentRef -PropertyName 'fullPath' -Default '')
+                if ([string]::IsNullOrWhiteSpace($agPath)) {
+                    $agPart = [string](Get-ObjectPropertyValue -InputObject $agentRef -PropertyName 'partition' -Default $piPart)
+                    $agName = [string](Get-ObjectPropertyValue -InputObject $agentRef -PropertyName 'name' -Default '')
+                    if ([string]::IsNullOrWhiteSpace($agName)) { continue }
+                    $agPath = "/$agPart/$agName"
+                }
+                if (-not $ApmResourceAssignByFullPath.ContainsKey($agPath)) { continue }
+
+                $ra = $ApmResourceAssignByFullPath[$agPath]
+                foreach ($raRule in @(Get-ObjectPropertyValue -InputObject $ra -PropertyName 'rules' -Default @())) {
+                    if ($null -eq $raRule) { continue }
+                    $singlePool = [string](Get-ObjectPropertyValue -InputObject $raRule -PropertyName 'pool' -Default '')
+                    if (-not [string]::IsNullOrWhiteSpace($singlePool)) {
+                        $fp = Resolve-F5PoolFullPath -RawPoolName $singlePool -DefaultPartition $DefaultPartition -KnownPoolPaths $KnownPoolPaths
+                        if ($fp) { [void]$resolvedPools.Add($fp) }
+                    }
+                    foreach ($multiPool in @(Get-ObjectPropertyValue -InputObject $raRule -PropertyName 'pools' -Default @())) {
+                        $mpStr = [string]$multiPool
+                        if ([string]::IsNullOrWhiteSpace($mpStr)) { continue }
+                        $fp = Resolve-F5PoolFullPath -RawPoolName $mpStr -DefaultPartition $DefaultPartition -KnownPoolPaths $KnownPoolPaths
+                        if ($fp) { [void]$resolvedPools.Add($fp) }
+                    }
+                }
+            }
+        }
+    }
+
+    return @($resolvedPools | Sort-Object)
+}
+
 function Get-F5VirtualServerPools {
     [CmdletBinding()]
     param(
@@ -538,6 +650,18 @@ function Get-F5VirtualServerPools {
 
         [Parameter(Mandatory = $false)]
         [hashtable]$RulesByFullPath = @{},
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$ApmProfilesByFullPath = @{},
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$ApmPoliciesByFullPath = @{},
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$ApmPolicyItemsByFullPath = @{},
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$ApmResourceAssignByFullPath = @{},
 
         [Parameter(Mandatory = $false)]
         [hashtable]$KnownPoolPaths = @{},
@@ -642,6 +766,43 @@ function Get-F5VirtualServerPools {
                 if ($rawName -in @('none', 'select', 'members')) { continue }
                 $fp = Resolve-F5PoolFullPath -RawPoolName $rawName -DefaultPartition $vsPartition -KnownPoolPaths $KnownPoolPaths
                 if ($fp) { [void]$resolved.Add($fp) }
+            }
+        }
+    }
+
+    # 4. APM Access Profiles attachés au Virtual Server (Access Policy + macros -> resource-assign -> pools)
+    if ($ApmProfilesByFullPath.Count -gt 0 -and $ApmPoliciesByFullPath.Count -gt 0) {
+        $startApmPolicies = [System.Collections.Generic.List[string]]::new()
+        $profilesRef = Get-ObjectPropertyValue -InputObject $VirtualServer -PropertyName 'profilesReference'
+        foreach ($prof in @(Get-ObjectPropertyValue -InputObject $profilesRef -PropertyName 'items' -Default @())) {
+            if ($null -eq $prof) { continue }
+            $profPath = [string](Get-ObjectPropertyValue -InputObject $prof -PropertyName 'fullPath' -Default '')
+            if ([string]::IsNullOrWhiteSpace($profPath)) {
+                $pPart = [string](Get-ObjectPropertyValue -InputObject $prof -PropertyName 'partition' -Default $vsPartition)
+                $pName = [string](Get-ObjectPropertyValue -InputObject $prof -PropertyName 'name' -Default '')
+                if ([string]::IsNullOrWhiteSpace($pName)) { continue }
+                $profPath = "/$pPart/$pName"
+            }
+            if (-not $ApmProfilesByFullPath.ContainsKey($profPath)) { continue }
+
+            $apmProf = $ApmProfilesByFullPath[$profPath]
+            foreach ($polField in @('accessPolicy', 'perRequestPolicy')) {
+                $polVal = [string](Get-ObjectPropertyValue -InputObject $apmProf -PropertyName $polField -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($polVal)) {
+                    $startApmPolicies.Add($polVal)
+                }
+            }
+        }
+
+        if ($startApmPolicies.Count -gt 0) {
+            foreach ($apmPool in (Get-F5ApmPolicyPools `
+                        -StartPolicyPaths @($startApmPolicies) `
+                        -DefaultPartition $vsPartition `
+                        -ApmPoliciesByFullPath $ApmPoliciesByFullPath `
+                        -ApmPolicyItemsByFullPath $ApmPolicyItemsByFullPath `
+                        -ApmResourceAssignByFullPath $ApmResourceAssignByFullPath `
+                        -KnownPoolPaths $KnownPoolPaths)) {
+                [void]$resolved.Add($apmPool)
             }
         }
     }
@@ -764,6 +925,18 @@ function ConvertFrom-F5LtmData {
         [array]$Rules = @(),
 
         [Parameter(Mandatory = $false)]
+        [array]$ApmProfiles = @(),
+
+        [Parameter(Mandatory = $false)]
+        [array]$ApmPolicies = @(),
+
+        [Parameter(Mandatory = $false)]
+        [array]$ApmPolicyItems = @(),
+
+        [Parameter(Mandatory = $false)]
+        [array]$ApmResourceAssignAgents = @(),
+
+        [Parameter(Mandatory = $false)]
         [string[]]$Partition,
 
         [Parameter(Mandatory = $false)]
@@ -805,6 +978,26 @@ function ConvertFrom-F5LtmData {
             $rulesByPath[$fp] = $rule
         }
     }
+
+    $indexByFullPath = {
+        param([array]$Items)
+        $idx = @{}
+        foreach ($it in $Items) {
+            if ($null -eq $it) { continue }
+            $fp = [string](Get-ObjectPropertyValue -InputObject $it -PropertyName 'fullPath' -Default '')
+            if ([string]::IsNullOrWhiteSpace($fp)) {
+                $pPart = [string](Get-ObjectPropertyValue -InputObject $it -PropertyName 'partition' -Default 'Common')
+                $pName = [string](Get-ObjectPropertyValue -InputObject $it -PropertyName 'name' -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($pName)) { $fp = "/$pPart/$pName" }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($fp)) { $idx[$fp] = $it }
+        }
+        return $idx
+    }
+    $apmProfilesByPath = & $indexByFullPath $ApmProfiles
+    $apmPoliciesByPath = & $indexByFullPath $ApmPolicies
+    $apmPolicyItemsByPath = & $indexByFullPath $ApmPolicyItems
+    $apmResourceAssignByPath = & $indexByFullPath $ApmResourceAssignAgents
 
     # Indexer tous les pools connus pour résolution des noms relatifs
     $knownPoolPaths = @{}
@@ -884,6 +1077,10 @@ function ConvertFrom-F5LtmData {
         $referencedPools = @(Get-F5VirtualServerPools -VirtualServer $vs `
                 -PoliciesByFullPath $policiesByPath `
                 -RulesByFullPath $rulesByPath `
+                -ApmProfilesByFullPath $apmProfilesByPath `
+                -ApmPoliciesByFullPath $apmPoliciesByPath `
+                -ApmPolicyItemsByFullPath $apmPolicyItemsByPath `
+                -ApmResourceAssignByFullPath $apmResourceAssignByPath `
                 -KnownPoolPaths $knownPoolPaths `
                 -Warnings $Warnings)
 
@@ -1036,6 +1233,67 @@ function Get-F5LtmInventory {
         }
     }
 
+    # Extraction optionnelle F5 APM (silencieuse si APM n'est pas provisionné)
+    $apmProfileItems = @()
+    $apmPolicyItems = @()
+    $apmPolicyNodeItems = @()
+    $apmResourceAssignItems = @()
+    try {
+        $apmProfResp = Invoke-F5Api -Session $Session -Path '/mgmt/tm/apm/profile/access'
+        $apmProfileItems = @(Get-ObjectPropertyValue -InputObject $apmProfResp -PropertyName 'items' -Default @())
+    }
+    catch {
+        Write-Verbose "Module F5 APM non disponible ou profils access inaccessibles : $($_.Exception.Message)"
+    }
+
+    if ($apmProfileItems.Count -gt 0) {
+        $knownApmProfPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($ap in $apmProfileItems) {
+            if ($null -eq $ap) { continue }
+            $apFp = [string](Get-ObjectPropertyValue -InputObject $ap -PropertyName 'fullPath' -Default '')
+            if ($apFp) { [void]$knownApmProfPaths.Add($apFp) }
+        }
+
+        $hasApmAttached = $false
+        foreach ($vs in $vsItems) {
+            if ($null -eq $vs) { continue }
+            $pRefObj = Get-ObjectPropertyValue -InputObject $vs -PropertyName 'profilesReference'
+            foreach ($prof in @(Get-ObjectPropertyValue -InputObject $pRefObj -PropertyName 'items' -Default @())) {
+                $pfp = [string](Get-ObjectPropertyValue -InputObject $prof -PropertyName 'fullPath' -Default '')
+                if ($pfp -and $knownApmProfPaths.Contains($pfp)) {
+                    $hasApmAttached = $true
+                    break
+                }
+            }
+            if ($hasApmAttached) { break }
+        }
+
+        if ($hasApmAttached) {
+            Write-Host "  -> Extraction des APM Access Policies / Resource Assign..." -ForegroundColor DarkGray
+            try {
+                $apmPolResp = Invoke-F5Api -Session $Session -Path '/mgmt/tm/apm/policy/access-policy'
+                $apmPolicyItems = @(Get-ObjectPropertyValue -InputObject $apmPolResp -PropertyName 'items' -Default @())
+            }
+            catch {
+                if ($null -ne $Warnings) { $Warnings.Add("Impossible de récupérer les APM access-policies : $($_.Exception.Message)") }
+            }
+            try {
+                $apmItemResp = Invoke-F5Api -Session $Session -Path '/mgmt/tm/apm/policy/policy-item'
+                $apmPolicyNodeItems = @(Get-ObjectPropertyValue -InputObject $apmItemResp -PropertyName 'items' -Default @())
+            }
+            catch {
+                if ($null -ne $Warnings) { $Warnings.Add("Impossible de récupérer les APM policy-items : $($_.Exception.Message)") }
+            }
+            try {
+                $apmRaResp = Invoke-F5Api -Session $Session -Path '/mgmt/tm/apm/policy/agent/resource-assign'
+                $apmResourceAssignItems = @(Get-ObjectPropertyValue -InputObject $apmRaResp -PropertyName 'items' -Default @())
+            }
+            catch {
+                if ($null -ne $Warnings) { $Warnings.Add("Impossible de récupérer les agents APM resource-assign : $($_.Exception.Message)") }
+            }
+        }
+    }
+
     return ConvertFrom-F5LtmData `
         -VirtualServers $vsItems `
         -VirtualStats $vsStats `
@@ -1043,6 +1301,10 @@ function Get-F5LtmInventory {
         -PoolStats $poolStats `
         -Policies $policyItems `
         -Rules $ruleItems `
+        -ApmProfiles $apmProfileItems `
+        -ApmPolicies $apmPolicyItems `
+        -ApmPolicyItems $apmPolicyNodeItems `
+        -ApmResourceAssignAgents $apmResourceAssignItems `
         -Partition $Partition `
         -Warnings $Warnings
 }
@@ -1423,7 +1685,7 @@ function Write-SyncPlanSummary {
     $svcUpdate = @($Plan.ServiceActions | Where-Object { $_.Action -in @('Update', 'AdoptUpdate') }).Count
     $svcAdopt = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'AdoptUpdate' }).Count
     $svcRetire = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'Retire' }).Count
-    $poolSkippedNoMember = [int](Get-ObjectPropertyValue -InputObject $Plan -PropertyName 'SkippedNoMemberPoolCount' -Default 0)
+    $poolSkipped = [int](Get-ObjectPropertyValue -InputObject $Plan -PropertyName 'SkippedPoolCount' -Default 0)
     $svcSkippedNoPool = [int](Get-ObjectPropertyValue -InputObject $Plan -PropertyName 'SkippedNoPoolServiceCount' -Default 0)
 
     Write-Host "`n==================== PLAN DE SYNCHRONISATION ====================" -ForegroundColor Cyan
@@ -1438,7 +1700,7 @@ function Write-SyncPlanSummary {
         Write-Host "Filtre partitions     : $($Inventory.PartitionFilter -join ', ')"
     }
     Write-Host "-----------------------------------------------------------------"
-    Write-Host "LB Pools (cmdb_ci_lb_pool)       : +$poolCreate créer | ~$poolUpdate MAJ (dont $poolAdopt adoptés) | -$poolRetire retirer | ignorés sans membre CMDB : $poolSkippedNoMember"
+    Write-Host "LB Pools (cmdb_ci_lb_pool)       : +$poolCreate créer | ~$poolUpdate MAJ (dont $poolAdopt adoptés) | -$poolRetire retirer | ignorés (sans parent/membre CMDB) : $poolSkipped"
     Write-Host "LB Services (cmdb_ci_lb_service) : +$svcCreate créer | ~$svcUpdate MAJ (dont $svcAdopt adoptés) | -$svcRetire retirer | ignorés sans pool : $svcSkippedNoPool"
     Write-Host "Relations (cmdb_rel_ci)          : +$($Plan.RelCreateActions.Count) créer | -$($Plan.RelDeleteActions.Count) supprimer"
     Write-Host "Avertissements                   : $($Plan.Warnings.Count)"

@@ -2175,13 +2175,14 @@ function New-SnowCmdbSyncPlan {
             }
         }
 
-        # 3a. Exclure tout pool sans aucun membre valide en CMDB
+        # 3a. Exclure tout pool sans LB service parent actif OU sans aucun membre valide en CMDB
         foreach ($pool in $DesiredPools) {
             if ($null -eq $pool) { continue }
             $srcKey = [string]$pool.Key
             if (-not $activePoolSet.Contains($srcKey)) { continue }
 
             $pTargetKey = $prelimPoolTargetKey[$srcKey]
+            $hasParentService = ($currentPoolParents.ContainsKey($pTargetKey) -and $currentPoolParents[$pTargetKey].Count -gt 0)
             $rawCandidates = @(if ($workingPoolMembers.ContainsKey($srcKey)) { $workingPoolMembers[$srcKey] })
             $validCount = 0
             foreach ($m in $rawCandidates) {
@@ -2194,7 +2195,7 @@ function New-SnowCmdbSyncPlan {
                 $validCount++
             }
 
-            if ($validCount -eq 0) {
+            if (-not $hasParentService -or $validCount -eq 0) {
                 [void]$activePoolSet.Remove($srcKey)
                 $smcProp = Get-ObjectPropertyValue -InputObject $pool -PropertyName 'SourceMemberCount'
                 if ($null -ne $smcProp) {
@@ -2204,7 +2205,18 @@ function New-SnowCmdbSyncPlan {
                     $srcMemberCount = @(Get-ObjectPropertyValue -InputObject $pool -PropertyName 'Members' -Default @() | Where-Object { $null -ne $_ }).Count
                 }
 
-                if ($srcMemberCount -eq 0 -and $rawCandidates.Count -eq 0) {
+                if (-not $hasParentService -and $validCount -eq 0) {
+                    if ($srcMemberCount -eq 0 -and $rawCandidates.Count -eq 0) {
+                        $excludedPoolReasons[$srcKey] = 'aucun LB service parent et aucun membre configuré à la source'
+                    }
+                    else {
+                        $excludedPoolReasons[$srcKey] = 'aucun LB service parent et aucun membre résolu en CMDB'
+                    }
+                }
+                elseif (-not $hasParentService) {
+                    $excludedPoolReasons[$srcKey] = 'aucun LB service parent actif'
+                }
+                elseif ($srcMemberCount -eq 0 -and $rawCandidates.Count -eq 0) {
                     $excludedPoolReasons[$srcKey] = 'aucun membre configuré à la source'
                 }
                 elseif ($rawCandidates.Count -gt 0) {
@@ -2256,12 +2268,12 @@ function New-SnowCmdbSyncPlan {
         }
     }
 
-    $skippedNoMemberPoolCount = 0
+    $skippedPoolCount = 0
     foreach ($pool in $DesiredPools) {
         if ($null -eq $pool) { continue }
         $srcKey = [string]$pool.Key
         if ($excludedPoolReasons.ContainsKey($srcKey)) {
-            $skippedNoMemberPoolCount++
+            $skippedPoolCount++
             $Warnings.Add("Pool '$($pool.Name)' : $($excludedPoolReasons[$srcKey]) — ignoré en CMDB.")
         }
     }
@@ -2677,7 +2689,7 @@ function New-SnowCmdbSyncPlan {
         RelCreateActions          = @($relCreateActions)
         RelDeleteActions          = @($relDeleteActions)
         SkippedNoPoolServiceCount = $skippedNoPoolServiceCount
-        SkippedNoMemberPoolCount  = $skippedNoMemberPoolCount
+        SkippedPoolCount          = $skippedPoolCount
         Warnings                  = $Warnings
     }
 }
