@@ -55,6 +55,7 @@ Les deux scripts partagent le même moteur ServiceNow / CMDB / Reporting dans [l
   - Azure AppGw : `round-robin` (via `sys_choice` / fallback OOB).
   - Azure LB L4 : laissé vide (`loadDistribution` tracé dans `short_description`).
 - **Adoption** : si un CI préexistant sans `correlation_id` correspond de façon unique (même `name` ou nom court sur le même `load_balancer`), il est adopté automatiquement pour éviter les doublons.
+- **LB Services sans pool** : tout `cmdb_ci_lb_service` n'ayant aucun pool identifié à la source est ignoré (non créé en CMDB, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec un compteur console et un avertissement par service ignoré. Les `LB Pools` orphelins restent synchronisés normalement.
 
 ### Relations (`cmdb_rel_ci`)
 

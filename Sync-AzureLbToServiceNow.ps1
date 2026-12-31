@@ -1764,6 +1764,7 @@ function Write-AzureSyncPlanSummary {
     $svcUpdate = @($Plan.ServiceActions | Where-Object { $_.Action -in @('Update', 'AdoptUpdate') }).Count
     $svcAdopt = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'AdoptUpdate' }).Count
     $svcRetire = @($Plan.ServiceActions | Where-Object { $_.Action -eq 'Retire' }).Count
+    $svcSkippedNoPool = [int](Get-ObjectPropertyValue -InputObject $Plan -PropertyName 'SkippedNoPoolServiceCount' -Default 0)
 
     Write-Host "`n==================== PLAN DE SYNCHRONISATION AZURE ====================" -ForegroundColor Cyan
     Write-Host "Load Balancers Azure  : $(@($LbCiResolution.MatchedSummary).Count) résolu(s) | $(@($LbCiResolution.SkippedSummary).Count) ignoré(s)"
@@ -1778,7 +1779,7 @@ function Write-AzureSyncPlanSummary {
     }
     Write-Host '-----------------------------------------------------------------------'
     Write-Host "LB Pools (cmdb_ci_lb_pool)       : +$poolCreate créer | ~$poolUpdate MAJ (dont $poolAdopt adoptés) | -$poolRetire retirer"
-    Write-Host "LB Services (cmdb_ci_lb_service) : +$svcCreate créer | ~$svcUpdate MAJ (dont $svcAdopt adoptés) | -$svcRetire retirer"
+    Write-Host "LB Services (cmdb_ci_lb_service) : +$svcCreate créer | ~$svcUpdate MAJ (dont $svcAdopt adoptés) | -$svcRetire retirer | ignorés sans pool : $svcSkippedNoPool"
     Write-Host "Relations (cmdb_rel_ci)          : +$($Plan.RelCreateActions.Count) créer | -$($Plan.RelDeleteActions.Count) supprimer"
     Write-Host "Avertissements                   : $($Plan.Warnings.Count)"
     Write-Host '=======================================================================' -ForegroundColor Cyan

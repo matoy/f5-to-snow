@@ -1925,6 +1925,19 @@ function New-SnowCmdbSyncPlan {
     }
 
     # --- PLAN SERVICES ---
+    $activeDesiredServices = [System.Collections.Generic.List[object]]::new()
+    $skippedNoPoolServiceCount = 0
+    foreach ($svc in $DesiredServices) {
+        if ($null -eq $svc) { continue }
+        $rawPoolKeys = @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @() | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        if ($rawPoolKeys.Count -eq 0) {
+            $skippedNoPoolServiceCount++
+            $Warnings.Add("Service '$($svc.Name)' : aucun pool identifié — ignoré en CMDB.")
+            continue
+        }
+        $activeDesiredServices.Add($svc)
+    }
+
     $matchedServiceSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $updatedEndpointSvcSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $serviceKeyBySourceKey = @{}
@@ -1934,7 +1947,7 @@ function New-SnowCmdbSyncPlan {
         [void]$managedServiceSysIds.Add($sid)
     }
 
-    foreach ($svc in $DesiredServices) {
+    foreach ($svc in $activeDesiredServices) {
         $srcKey = [string]$svc.Key
         $ciName = [string]$svc.Name
         $shortName = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'ShortName' -Default '')
@@ -2078,7 +2091,7 @@ function New-SnowCmdbSyncPlan {
 
     # 1. LB service (parent) --[Depends on::Used by]--> LB pool (child)
     $poolParentServices = @{}
-    foreach ($svc in $DesiredServices) {
+    foreach ($svc in $activeDesiredServices) {
         $svcKey = $serviceKeyBySourceKey[[string]$svc.Key]
         $svcDisplay = [string]$svc.Name
         $poolDisplayMap = Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolDisplayMap' -Default @{}
@@ -2135,7 +2148,7 @@ function New-SnowCmdbSyncPlan {
     $plannedLbByName = @{}
     $plannedLbByHost = @{}
     $plannedMetaByKey = @{}
-    foreach ($svc in $DesiredServices) {
+    foreach ($svc in $activeDesiredServices) {
         $svcKey = $serviceKeyBySourceKey[[string]$svc.Key]
         if ([string]::IsNullOrWhiteSpace($svcKey)) { continue }
         if (-not ($svcKey.StartsWith('NEW:') -or $updatedEndpointSvcSysIds.Contains($svcKey))) { continue }
@@ -2346,11 +2359,12 @@ function New-SnowCmdbSyncPlan {
     }
 
     return [PSCustomObject]@{
-        PoolActions      = @($poolActions)
-        ServiceActions   = @($serviceActions)
-        RelCreateActions = @($relCreateActions)
-        RelDeleteActions = @($relDeleteActions)
-        Warnings         = $Warnings
+        PoolActions               = @($poolActions)
+        ServiceActions            = @($serviceActions)
+        RelCreateActions          = @($relCreateActions)
+        RelDeleteActions          = @($relDeleteActions)
+        SkippedNoPoolServiceCount = $skippedNoPoolServiceCount
+        Warnings                  = $Warnings
     }
 }
 
