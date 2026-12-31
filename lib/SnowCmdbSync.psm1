@@ -1632,7 +1632,7 @@ function Get-SnowPoolMemberData {
         -Warnings $Warnings
 }
 
-function Get-FieldDiff {
+function Get-FieldChangeDetails {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
@@ -1643,6 +1643,7 @@ function Get-FieldDiff {
     )
 
     $changes = @{}
+    $fieldChanges = @{}
     foreach ($key in $DesiredFields.Keys) {
         $desiredVal = if ($null -eq $DesiredFields[$key]) { '' } else { [string]$DesiredFields[$key] }
         $existingVal = Get-SnowFieldValue -Record $ExistingRecord -FieldName $key
@@ -1650,10 +1651,61 @@ function Get-FieldDiff {
 
         if ($existingVal -cne $desiredVal) {
             $changes[$key] = $desiredVal
+            $fieldChanges[$key] = [PSCustomObject]@{
+                Old = $existingVal
+                New = $desiredVal
+            }
         }
     }
 
-    return $changes
+    return [PSCustomObject]@{
+        Diff         = $changes
+        FieldChanges = $fieldChanges
+    }
+}
+
+function Get-FieldDiff {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        $ExistingRecord,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$DesiredFields
+    )
+
+    return (Get-FieldChangeDetails -ExistingRecord $ExistingRecord -DesiredFields $DesiredFields).Diff
+}
+
+function Format-SnowActionDetails {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        $Action
+    )
+
+    $fieldChanges = Get-ObjectPropertyValue -InputObject $Action -PropertyName 'FieldChanges'
+    if ($fieldChanges -is [System.Collections.IDictionary] -and $fieldChanges.Count -gt 0) {
+        $parts = foreach ($k in ($fieldChanges.Keys | Sort-Object)) {
+            $fc = $fieldChanges[$k]
+            $oldVal = [string](Get-ObjectPropertyValue -InputObject $fc -PropertyName 'Old' -Default '')
+            $newVal = [string](Get-ObjectPropertyValue -InputObject $fc -PropertyName 'New' -Default '')
+            $oldDisp = if ([string]::IsNullOrWhiteSpace($oldVal)) { '(vide)' } else { $oldVal }
+            $newDisp = if ([string]::IsNullOrWhiteSpace($newVal)) { '(vide)' } else { $newVal }
+            "$k : '$oldDisp' -> '$newDisp'"
+        }
+        return ($parts -join '; ')
+    }
+
+    $fields = Get-ObjectPropertyValue -InputObject $Action -PropertyName 'Fields'
+    if ($fields -is [System.Collections.IDictionary] -and $fields.Count -gt 0) {
+        $parts = foreach ($k in ($fields.Keys | Sort-Object)) {
+            "$k=$($fields[$k])"
+        }
+        return ($parts -join '; ')
+    }
+
+    return ''
 }
 
 function Test-IsPoolMemberClass {
@@ -1785,96 +1837,32 @@ function New-SnowCmdbSyncPlan {
         $adoptableServicesByName[$k].Add($rec)
     }
 
-    # Filtrer les LB Services sans aucun pool identifié à la source et indexer les pools référencés
-    $activeDesiredServices = [System.Collections.Generic.List[object]]::new()
-    $referencedPoolKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $skippedNoPoolServiceCount = 0
-    foreach ($svc in $DesiredServices) {
-        if ($null -eq $svc) { continue }
-        $rawPoolKeys = @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @() | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-        if ($rawPoolKeys.Count -eq 0) {
-            $skippedNoPoolServiceCount++
-            $Warnings.Add("Service '$($svc.Name)' : aucun pool identifié — ignoré en CMDB.")
-            continue
-        }
-        $activeDesiredServices.Add($svc)
-        foreach ($pk in $rawPoolKeys) {
-            [void]$referencedPoolKeys.Add([string]$pk)
-        }
-    }
-
-    # --- PLAN POOLS ---
-    $activeDesiredPools = [System.Collections.Generic.List[object]]::new()
-    $skippedIsolatedPoolCount = 0
-    foreach ($pool in $DesiredPools) {
-        if ($null -eq $pool) { continue }
-        $srcKey = [string]$pool.Key
-        $hasParentService = $referencedPoolKeys.Contains($srcKey)
-
-        $smcProp = Get-ObjectPropertyValue -InputObject $pool -PropertyName 'SourceMemberCount'
-        if ($null -ne $smcProp) {
-            $sourceMemberCount = [int]$smcProp
-        }
-        else {
-            $rawMembers = @(Get-ObjectPropertyValue -InputObject $pool -PropertyName 'Members' -Default @() | Where-Object { $null -ne $_ })
-            if ($rawMembers.Count -gt 0) {
-                $sourceMemberCount = $rawMembers.Count
-            }
-            elseif ($MemberResolution.PoolToMemberCis.ContainsKey($srcKey) -and @($MemberResolution.PoolToMemberCis[$srcKey]).Count -gt 0) {
-                $sourceMemberCount = @($MemberResolution.PoolToMemberCis[$srcKey]).Count
-            }
-            else {
-                $sourceMemberCount = 0
-            }
-        }
-
-        if (-not $hasParentService -and $sourceMemberCount -eq 0) {
-            $skippedIsolatedPoolCount++
-            $Warnings.Add("Pool '$($pool.Name)' : aucun LB service parent et aucun membre configuré — ignoré en CMDB.")
-            continue
-        }
-        $activeDesiredPools.Add($pool)
-    }
-
-    $matchedPoolSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $poolKeyBySourceKey = @{}
-    $poolNameBySourceKey = @{}
+    # --- PHASE 1 : MATCHING PRELIMINAIRE POOLS & SERVICES ---
     $managedPoolSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-
     foreach ($sid in $existingPoolsBySysId.Keys) {
         [void]$managedPoolSysIds.Add($sid)
     }
 
-    foreach ($pool in $activeDesiredPools) {
+    $managedServiceSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($sid in $existingServicesBySysId.Keys) {
+        [void]$managedServiceSysIds.Add($sid)
+    }
+
+    $prelimPools = @{}
+    $prelimPoolTargetKey = @{}
+    $poolBySourceKey = @{}
+    foreach ($pool in $DesiredPools) {
+        if ($null -eq $pool) { continue }
         $srcKey = [string]$pool.Key
         $ciName = [string]$pool.Name
         $shortName = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'ShortName' -Default '')
         $corrId = [string]$pool.CorrelationId
         $lbSysId = [string]$pool.LoadBalancerSysId
-        $poolNameBySourceKey[$srcKey] = $ciName
-
-        $desired = @{
-            name               = $ciName
-            correlation_id     = $corrId
-            load_balancer      = $lbSysId
-            discovery_source   = $DiscoverySource
-            operational_status = [string]$pool.OperationalStatus
-            short_description  = [string]$pool.ShortDescription
-        }
-
-        $lbMode = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'LoadBalancingMode' -Default '')
-        if (-not [string]::IsNullOrWhiteSpace($lbMode)) {
-            $mappedLbMethod = ConvertTo-SnowLbMethod -F5Mode $lbMode -Choices @($LbMethodConfig.Choices)
-            if (-not [string]::IsNullOrWhiteSpace($mappedLbMethod)) {
-                $desired[$LbMethodConfig.FieldName] = $mappedLbMethod
-            }
-            else {
-                $Warnings.Add("Pool '$ciName' : méthode d'équilibrage '$lbMode' sans correspondance dans ServiceNow ($($LbMethodConfig.FieldName)) — champ ignoré.")
-            }
-        }
+        $poolBySourceKey[$srcKey] = $pool
 
         $match = $null
         $adopted = $false
+        $adoptWarn = ''
         if ($existingPoolsByCorr.ContainsKey($corrId.ToLowerInvariant())) {
             $match = $existingPoolsByCorr[$corrId.ToLowerInvariant()]
         }
@@ -1891,7 +1879,7 @@ function New-SnowCmdbSyncPlan {
                 $adopted = $true
             }
             elseif ($nameCandidates.Count -gt 1) {
-                $Warnings.Add("Pool '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$ciName' — création d'un nouveau CI.")
+                $adoptWarn = "Pool '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$ciName' — création d'un nouveau CI."
             }
             elseif (-not [string]::IsNullOrWhiteSpace($shortName) -and $shortName -ine $ciName -and $adoptablePoolsByName.ContainsKey($shortName.ToLowerInvariant())) {
                 $shortCandidates = @($adoptablePoolsByName[$shortName.ToLowerInvariant()] | Where-Object {
@@ -1903,88 +1891,34 @@ function New-SnowCmdbSyncPlan {
                     $adopted = $true
                 }
                 elseif ($shortCandidates.Count -gt 1) {
-                    $Warnings.Add("Pool '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$shortName' sur le même load_balancer — création d'un nouveau CI.")
+                    $adoptWarn = "Pool '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$shortName' sur le même load_balancer — création d'un nouveau CI."
                 }
             }
         }
 
-        if ($null -eq $match) {
-            $placeholder = "NEW:pool:$srcKey"
-            $poolKeyBySourceKey[$srcKey] = $placeholder
-            $poolActions.Add([PSCustomObject]@{
-                    Action   = 'Create'
-                    Table    = 'cmdb_ci_lb_pool'
-                    SysId    = $null
-                    Key      = $placeholder
-                    FullPath = $srcKey
-                    Name     = $ciName
-                    Adopted  = $false
-                    Fields   = $desired
-                })
+        $targetKey = if ($null -eq $match) {
+            "NEW:pool:$srcKey"
         }
         else {
-            $sid = Get-SnowFieldValue -Record $match -FieldName 'sys_id'
-            [void]$matchedPoolSysIds.Add($sid)
-            [void]$managedPoolSysIds.Add($sid)
-            $poolKeyBySourceKey[$srcKey] = $sid
-
-            $diff = Get-FieldDiff -ExistingRecord $match -DesiredFields $desired
-            if ($diff.Count -gt 0) {
-                $poolActions.Add([PSCustomObject]@{
-                        Action   = if ($adopted) { 'AdoptUpdate' } else { 'Update' }
-                        Table    = 'cmdb_ci_lb_pool'
-                        SysId    = $sid
-                        Key      = $sid
-                        FullPath = $srcKey
-                        Name     = $ciName
-                        Adopted  = $adopted
-                        Fields   = $diff
-                    })
-            }
+            Get-SnowFieldValue -Record $match -FieldName 'sys_id'
+        }
+        $prelimPoolTargetKey[$srcKey] = $targetKey
+        $prelimPools[$srcKey] = [PSCustomObject]@{
+            Pool      = $pool
+            Match     = $match
+            Adopted   = $adopted
+            AdoptWarn = $adoptWarn
+            TargetKey = $targetKey
         }
     }
 
-    # Pools disparus -> Retired (filtré par ScopePredicate)
-    foreach ($rec in $ExistingPools) {
-        if ($null -eq $rec) { continue }
-        $sid = Get-SnowFieldValue -Record $rec -FieldName 'sys_id'
-        if (-not $sid -or $matchedPoolSysIds.Contains($sid)) { continue }
-
-        if (-not (& $ScopePredicate $rec)) {
-            continue
-        }
-
-        $oper = Get-SnowFieldValue -Record $rec -FieldName 'operational_status'
-        if ($oper -eq '6') {
-            continue
-        }
-
-        $poolActions.Add([PSCustomObject]@{
-                Action   = 'Retire'
-                Table    = 'cmdb_ci_lb_pool'
-                SysId    = $sid
-                Key      = $sid
-                FullPath = Get-SnowFieldValue -Record $rec -FieldName 'correlation_id'
-                Name     = Get-SnowFieldValue -Record $rec -FieldName 'name'
-                Adopted  = $false
-                Fields   = @{
-                    operational_status = '6'
-                    discovery_source   = $DiscoverySource
-                }
-            })
-    }
-
-    # --- PLAN SERVICES ---
-    $matchedServiceSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $updatedEndpointSvcSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $serviceKeyBySourceKey = @{}
-    $managedServiceSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-
-    foreach ($sid in $existingServicesBySysId.Keys) {
-        [void]$managedServiceSysIds.Add($sid)
-    }
-
-    foreach ($svc in $activeDesiredServices) {
+    $prelimServices = @{}
+    $prelimSvcTargetKey = @{}
+    $svcSourceKeyByTargetKey = @{}
+    $updatedEndpointSvcTargetKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $svcBySourceKey = @{}
+    foreach ($svc in $DesiredServices) {
+        if ($null -eq $svc) { continue }
         $srcKey = [string]$svc.Key
         $ciName = [string]$svc.Name
         $shortName = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'ShortName' -Default '')
@@ -1993,27 +1927,11 @@ function New-SnowCmdbSyncPlan {
         $ipAddr = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'IpAddress' -Default '')
         $port = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'Port' -Default '')
         $inputUrl = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'InputUrl' -Default '')
-
-        $desired = @{
-            name               = $ciName
-            correlation_id     = $corrId
-            load_balancer      = $lbSysId
-            discovery_source   = $DiscoverySource
-            operational_status = [string]$svc.OperationalStatus
-            short_description  = [string]$svc.ShortDescription
-        }
-        if (-not [string]::IsNullOrWhiteSpace($ipAddr)) {
-            $desired['ip_address'] = $ipAddr
-        }
-        if (-not [string]::IsNullOrWhiteSpace($port)) {
-            $desired['port'] = $port
-        }
-        if (-not [string]::IsNullOrWhiteSpace($inputUrl)) {
-            $desired['input_url'] = $inputUrl
-        }
+        $svcBySourceKey[$srcKey] = $svc
 
         $match = $null
         $adopted = $false
+        $adoptWarn = ''
         if ($existingServicesByCorr.ContainsKey($corrId.ToLowerInvariant())) {
             $match = $existingServicesByCorr[$corrId.ToLowerInvariant()]
         }
@@ -2033,7 +1951,7 @@ function New-SnowCmdbSyncPlan {
                 $adopted = $true
             }
             elseif ($nameCandidates.Count -gt 1) {
-                $Warnings.Add("Service '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$ciName' — création d'un nouveau CI.")
+                $adoptWarn = "Service '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$ciName' — création d'un nouveau CI."
             }
             elseif (-not [string]::IsNullOrWhiteSpace($shortName) -and $shortName -ine $ciName -and $adoptableServicesByName.ContainsKey($shortName.ToLowerInvariant())) {
                 $shortCandidates = @($adoptableServicesByName[$shortName.ToLowerInvariant()] | Where-Object {
@@ -2048,124 +1966,64 @@ function New-SnowCmdbSyncPlan {
                     $adopted = $true
                 }
                 elseif ($shortCandidates.Count -gt 1) {
-                    $Warnings.Add("Service '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$shortName' sur le même load_balancer — création d'un nouveau CI.")
+                    $adoptWarn = "Service '$ciName' : plusieurs CIs préexistants sans correlation_id nommés '$shortName' sur le même load_balancer — création d'un nouveau CI."
                 }
             }
         }
 
-        if ($null -eq $match) {
-            $placeholder = "NEW:vs:$srcKey"
-            $serviceKeyBySourceKey[$srcKey] = $placeholder
-            $serviceActions.Add([PSCustomObject]@{
-                    Action   = 'Create'
-                    Table    = 'cmdb_ci_lb_service'
-                    SysId    = $null
-                    Key      = $placeholder
-                    FullPath = $srcKey
-                    Name     = $ciName
-                    Adopted  = $false
-                    Fields   = $desired
-                })
+        $targetKey = if ($null -eq $match) {
+            "NEW:vs:$srcKey"
         }
         else {
-            $sid = Get-SnowFieldValue -Record $match -FieldName 'sys_id'
-            [void]$matchedServiceSysIds.Add($sid)
-            [void]$managedServiceSysIds.Add($sid)
-            $serviceKeyBySourceKey[$srcKey] = $sid
+            Get-SnowFieldValue -Record $match -FieldName 'sys_id'
+        }
+        $prelimSvcTargetKey[$srcKey] = $targetKey
+        $svcSourceKeyByTargetKey[$targetKey] = $srcKey
 
-            $diff = Get-FieldDiff -ExistingRecord $match -DesiredFields $desired
-            if ($diff.Count -gt 0) {
-                if ($diff.ContainsKey('ip_address') -or $diff.ContainsKey('port') -or $diff.ContainsKey('input_url')) {
-                    [void]$updatedEndpointSvcSysIds.Add($sid)
+        if ($null -ne $match) {
+            $endpointCheck = @{}
+            if (-not [string]::IsNullOrWhiteSpace($ipAddr)) { $endpointCheck['ip_address'] = $ipAddr }
+            if (-not [string]::IsNullOrWhiteSpace($port)) { $endpointCheck['port'] = $port }
+            if (-not [string]::IsNullOrWhiteSpace($inputUrl)) { $endpointCheck['input_url'] = $inputUrl }
+            if ($endpointCheck.Count -gt 0) {
+                $epDiff = Get-FieldDiff -ExistingRecord $match -DesiredFields $endpointCheck
+                if ($epDiff.Count -gt 0) {
+                    [void]$updatedEndpointSvcTargetKeys.Add($targetKey)
                 }
-                $serviceActions.Add([PSCustomObject]@{
-                        Action   = if ($adopted) { 'AdoptUpdate' } else { 'Update' }
-                        Table    = 'cmdb_ci_lb_service'
-                        SysId    = $sid
-                        Key      = $sid
-                        FullPath = $srcKey
-                        Name     = $ciName
-                        Adopted  = $adopted
-                        Fields   = $diff
-                    })
             }
+        }
+
+        $prelimServices[$srcKey] = [PSCustomObject]@{
+            Service   = $svc
+            Match     = $match
+            Adopted   = $adopted
+            AdoptWarn = $adoptWarn
+            TargetKey = $targetKey
         }
     }
 
-    # Services disparus -> Retired (filtré par ScopePredicate)
-    foreach ($rec in $ExistingServices) {
-        if ($null -eq $rec) { continue }
-        $sid = Get-SnowFieldValue -Record $rec -FieldName 'sys_id'
-        if (-not $sid -or $matchedServiceSysIds.Contains($sid)) { continue }
+    # --- PHASE 2 : MEMBRES DE POOLS (INCLUANT LB SERVICES SAME-RUN) ---
+    $activePoolSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($pool in $DesiredPools) {
+        if ($null -ne $pool) { [void]$activePoolSet.Add([string]$pool.Key) }
+    }
 
-        if (-not (& $ScopePredicate $rec)) {
+    $activeSvcSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $excludedPoolReasons = @{}
+    $excludedSvcReasons = @{}
+    foreach ($svc in $DesiredServices) {
+        if ($null -eq $svc) { continue }
+        $srcKey = [string]$svc.Key
+        $rawPoolKeys = @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @() | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+        if ($rawPoolKeys.Count -eq 0) {
+            $excludedSvcReasons[$srcKey] = 'aucun pool identifié'
             continue
         }
-
-        $oper = Get-SnowFieldValue -Record $rec -FieldName 'operational_status'
-        if ($oper -eq '6') {
-            continue
-        }
-
-        $serviceActions.Add([PSCustomObject]@{
-                Action   = 'Retire'
-                Table    = 'cmdb_ci_lb_service'
-                SysId    = $sid
-                Key      = $sid
-                FullPath = Get-SnowFieldValue -Record $rec -FieldName 'correlation_id'
-                Name     = Get-SnowFieldValue -Record $rec -FieldName 'name'
-                Adopted  = $false
-                Fields   = @{
-                    operational_status = '6'
-                    discovery_source   = $DiscoverySource
-                }
-            })
+        [void]$activeSvcSet.Add($srcKey)
     }
 
-    # --- PLAN RELATIONS ---
-    # Aucune relation cmdb_rel_ci n'est créée vers le CI load_balancer parent.
-    $desiredRelMap = @{}
-
-    # 1. LB service (parent) --[Depends on::Used by]--> LB pool (child)
-    $poolParentServices = @{}
-    foreach ($svc in $activeDesiredServices) {
-        $svcKey = $serviceKeyBySourceKey[[string]$svc.Key]
-        $svcDisplay = [string]$svc.Name
-        $poolDisplayMap = Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolDisplayMap' -Default @{}
-        foreach ($poolKey in @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @())) {
-            if ([string]::IsNullOrWhiteSpace([string]$poolKey)) { continue }
-            $pk = [string]$poolKey
-            $poolDisplay = if ($poolNameBySourceKey.ContainsKey($pk)) {
-                $poolNameBySourceKey[$pk]
-            }
-            elseif ($poolDisplayMap -is [System.Collections.IDictionary] -and $poolDisplayMap.Contains($pk)) {
-                [string]$poolDisplayMap[$pk]
-            }
-            else {
-                ($pk -replace '(?i)^/Common/', '').TrimStart('/')
-            }
-
-            if (-not $poolKeyBySourceKey.ContainsKey($pk)) {
-                $Warnings.Add("Service '$svcDisplay' référence le pool '$poolDisplay' absent de l'inventaire extrait — relation ignorée.")
-                continue
-            }
-
-            $pTargetKey = $poolKeyBySourceKey[$pk]
-            $rk = "$svcKey|$($RelTypes.DependsOnSysId)|$pTargetKey"
-            $desiredRelMap[$rk] = [PSCustomObject]@{
-                ParentKey   = $svcKey
-                TypeSysId   = $RelTypes.DependsOnSysId
-                ChildKey    = $pTargetKey
-                Description = "LB service '$svcDisplay' Depends on::Used by LB pool '$poolDisplay'"
-            }
-            if (-not $poolParentServices.ContainsKey($pTargetKey)) {
-                $poolParentServices[$pTargetKey] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-            }
-            [void]$poolParentServices[$pTargetKey].Add($svcKey)
-        }
-    }
-
-    # Inclure aussi les LB services externes dépendant déjà d'un de nos pools (anti-boucle 2 sauts)
+    # Relations externes existantes vers nos pools (anti-boucle 2 sauts)
+    $externalPoolParents = @{}
     foreach ($rel in $ExistingRelations) {
         if ($null -eq $rel) { continue }
         $parentId = Get-SnowFieldValue -Record $rel -FieldName 'parent'
@@ -2173,22 +2031,35 @@ function New-SnowCmdbSyncPlan {
         $typeId = Get-SnowFieldValue -Record $rel -FieldName 'type'
         if (-not $parentId -or -not $childId -or $typeId -ne $RelTypes.DependsOnSysId) { continue }
         if ($managedPoolSysIds.Contains($childId) -and -not $managedServiceSysIds.Contains($parentId)) {
-            if (-not $poolParentServices.ContainsKey($childId)) {
-                $poolParentServices[$childId] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            if (-not $externalPoolParents.ContainsKey($childId)) {
+                $externalPoolParents[$childId] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
             }
-            [void]$poolParentServices[$childId].Add($parentId)
+            [void]$externalPoolParents[$childId].Add($parentId)
         }
     }
 
-    # Index des LB services créés ou modifiés (endpoint) dans ce même run pour résolution des membres
+    # Copie mutable de PoolToMemberCis
+    $workingPoolMembers = @{}
+    foreach ($pk in $MemberResolution.PoolToMemberCis.Keys) {
+        $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($sid in @($MemberResolution.PoolToMemberCis[$pk])) {
+            if (-not [string]::IsNullOrWhiteSpace($sid)) { [void]$set.Add($sid) }
+        }
+        $workingPoolMembers[$pk] = $set
+    }
+
+    # Index préliminaire des LB services créés ou modifiés (endpoint) dans ce même run
     $plannedLbByIp = @{}
     $plannedLbByName = @{}
     $plannedLbByHost = @{}
     $plannedMetaByKey = @{}
-    foreach ($svc in $activeDesiredServices) {
-        $svcKey = $serviceKeyBySourceKey[[string]$svc.Key]
+    foreach ($svc in $DesiredServices) {
+        if ($null -eq $svc) { continue }
+        $srcKey = [string]$svc.Key
+        if (-not $activeSvcSet.Contains($srcKey)) { continue }
+        $svcKey = $prelimSvcTargetKey[$srcKey]
         if ([string]::IsNullOrWhiteSpace($svcKey)) { continue }
-        if (-not ($svcKey.StartsWith('NEW:') -or $updatedEndpointSvcSysIds.Contains($svcKey))) { continue }
+        if (-not ($svcKey.StartsWith('NEW:') -or $updatedEndpointSvcTargetKeys.Contains($svcKey))) { continue }
 
         $pseudoRec = @{
             sys_id         = $svcKey
@@ -2217,16 +2088,7 @@ function New-SnowCmdbSyncPlan {
         }
     }
 
-    # Copie mutable de PoolToMemberCis pour intégrer les correspondances same-run
-    $poolMembersMap = @{}
-    foreach ($pk in $MemberResolution.PoolToMemberCis.Keys) {
-        $set = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-        foreach ($sid in @($MemberResolution.PoolToMemberCis[$pk])) {
-            if (-not [string]::IsNullOrWhiteSpace($sid)) { [void]$set.Add($sid) }
-        }
-        $poolMembersMap[$pk] = $set
-    }
-
+    $sameRunResolutions = [System.Collections.Generic.List[object]]::new()
     $unresolvedMembers = @(Get-ObjectPropertyValue -InputObject $MemberResolution -PropertyName 'UnresolvedMembers' -Default @())
     if ($unresolvedMembers.Count -gt 0 -and ($plannedLbByIp.Count -gt 0 -or $plannedLbByName.Count -gt 0 -or $plannedLbByHost.Count -gt 0)) {
         foreach ($item in $unresolvedMembers) {
@@ -2265,25 +2127,425 @@ function New-SnowCmdbSyncPlan {
             }
 
             if ($null -ne $lbRes -and $lbRes.HasAnyMatch) {
-                if (-not [string]::IsNullOrWhiteSpace($item.WarningMessage)) {
-                    [void]$Warnings.Remove($item.WarningMessage)
-                }
-                if (-not $poolMembersMap.ContainsKey($item.PoolKey)) {
-                    $poolMembersMap[$item.PoolKey] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+                if (-not $workingPoolMembers.ContainsKey($item.PoolKey)) {
+                    $workingPoolMembers[$item.PoolKey] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
                 }
                 foreach ($sid in $lbRes.ResolvedSysIds) {
-                    [void]$poolMembersMap[$item.PoolKey].Add($sid)
+                    [void]$workingPoolMembers[$item.PoolKey].Add($sid)
                 }
-                foreach ($amb in $lbRes.AmbiguousPorts) {
-                    $portLabel = if ($amb.Port) { ":$($amb.Port)" } else { '' }
-                    $Warnings.Add("Pool '$($item.PoolDisplayName)' : membre '$($member.Name)' ambigu via $methodLabel$portLabel ($($amb.SysIds.Count) CIs trouvés : $($amb.SysIds -join ', ')) — ignoré.")
+                $sameRunResolutions.Add([PSCustomObject]@{
+                        PoolKey         = $item.PoolKey
+                        PoolDisplayName = $item.PoolDisplayName
+                        Member          = $member
+                        WarningMessage  = $item.WarningMessage
+                        MethodLabel     = $methodLabel
+                        ResolvedSysIds  = @($lbRes.ResolvedSysIds)
+                        AmbiguousPorts  = @($lbRes.AmbiguousPorts)
+                        MissingPorts    = @($lbRes.MissingPorts)
+                    })
+            }
+        }
+    }
+
+    # --- PHASE 3 : ELAGAGE A POINT FIXE (POOLS SANS ENFANT CMDB + CASCADE SERVICES) ---
+    $changed = $true
+    while ($changed) {
+        $changed = $false
+
+        $currentPoolParents = @{}
+        foreach ($epKey in $externalPoolParents.Keys) {
+            $parentSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($p in $externalPoolParents[$epKey]) { [void]$parentSet.Add($p) }
+            $currentPoolParents[$epKey] = $parentSet
+        }
+        foreach ($svcKey in $activeSvcSet) {
+            $svcObj = $svcBySourceKey[$svcKey]
+            $svcTargetKey = $prelimSvcTargetKey[$svcKey]
+            foreach ($pk in @(Get-ObjectPropertyValue -InputObject $svcObj -PropertyName 'PoolKeys' -Default @())) {
+                if ([string]::IsNullOrWhiteSpace([string]$pk)) { continue }
+                $pkStr = [string]$pk
+                if (-not $prelimPoolTargetKey.ContainsKey($pkStr)) { continue }
+                $ptk = $prelimPoolTargetKey[$pkStr]
+                if (-not $currentPoolParents.ContainsKey($ptk)) {
+                    $currentPoolParents[$ptk] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
                 }
-                if ($lbRes.ResolvedSysIds.Count -gt 0) {
-                    foreach ($mp in $lbRes.MissingPorts) {
-                        $Warnings.Add("Pool '$($item.PoolDisplayName)' : membre '$($member.Name)' (port=$mp) introuvable parmi les LB services — ignoré.")
-                    }
+                [void]$currentPoolParents[$ptk].Add($svcTargetKey)
+            }
+        }
+
+        # 3a. Exclure tout pool sans aucun membre valide en CMDB
+        foreach ($pool in $DesiredPools) {
+            if ($null -eq $pool) { continue }
+            $srcKey = [string]$pool.Key
+            if (-not $activePoolSet.Contains($srcKey)) { continue }
+
+            $pTargetKey = $prelimPoolTargetKey[$srcKey]
+            $rawCandidates = @(if ($workingPoolMembers.ContainsKey($srcKey)) { $workingPoolMembers[$srcKey] })
+            $validCount = 0
+            foreach ($m in $rawCandidates) {
+                if ($svcSourceKeyByTargetKey.ContainsKey($m) -and $excludedSvcReasons.ContainsKey($svcSourceKeyByTargetKey[$m])) {
+                    continue
+                }
+                if ($m -eq $pTargetKey -or ($currentPoolParents.ContainsKey($pTargetKey) -and $currentPoolParents[$pTargetKey].Contains($m))) {
+                    continue
+                }
+                $validCount++
+            }
+
+            if ($validCount -eq 0) {
+                [void]$activePoolSet.Remove($srcKey)
+                $smcProp = Get-ObjectPropertyValue -InputObject $pool -PropertyName 'SourceMemberCount'
+                if ($null -ne $smcProp) {
+                    $srcMemberCount = [int]$smcProp
+                }
+                else {
+                    $srcMemberCount = @(Get-ObjectPropertyValue -InputObject $pool -PropertyName 'Members' -Default @() | Where-Object { $null -ne $_ }).Count
+                }
+
+                if ($srcMemberCount -eq 0 -and $rawCandidates.Count -eq 0) {
+                    $excludedPoolReasons[$srcKey] = 'aucun membre configuré à la source'
+                }
+                elseif ($rawCandidates.Count -gt 0) {
+                    $excludedPoolReasons[$srcKey] = 'aucun membre valide en CMDB (membre circulaire ou service cible exclu)'
+                }
+                else {
+                    $excludedPoolReasons[$srcKey] = 'aucun membre résolu en CMDB'
+                }
+                $changed = $true
+            }
+        }
+
+        # 3b. Exclure en cascade tout LB service sans aucun pool survivant
+        foreach ($svc in $DesiredServices) {
+            if ($null -eq $svc) { continue }
+            $srcKey = [string]$svc.Key
+            if (-not $activeSvcSet.Contains($srcKey)) { continue }
+
+            $survivingPoolKeys = @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @() | Where-Object {
+                    -not [string]::IsNullOrWhiteSpace([string]$_) -and -not $excludedPoolReasons.ContainsKey([string]$_)
+                })
+            if ($survivingPoolKeys.Count -eq 0) {
+                [void]$activeSvcSet.Remove($srcKey)
+                $excludedSvcReasons[$srcKey] = 'aucun pool valide en CMDB (tous ses pools ont été exclus faute de membre en CMDB)'
+                $changed = $true
+            }
+        }
+    }
+
+    # --- PHASE 4 : AVERTISSEMENTS, ACTIONS & RELATIONS POUR LES CIs SURVIVANTS ---
+    foreach ($sr in $sameRunResolutions) {
+        if (-not $activePoolSet.Contains($sr.PoolKey)) { continue }
+        $survivingResolved = @($sr.ResolvedSysIds | Where-Object {
+                -not ($svcSourceKeyByTargetKey.ContainsKey($_) -and $excludedSvcReasons.ContainsKey($svcSourceKeyByTargetKey[$_]))
+            })
+        if ($survivingResolved.Count -gt 0 -or $sr.AmbiguousPorts.Count -gt 0) {
+            if (-not [string]::IsNullOrWhiteSpace($sr.WarningMessage)) {
+                [void]$Warnings.Remove($sr.WarningMessage)
+            }
+            foreach ($amb in $sr.AmbiguousPorts) {
+                $portLabel = if ($amb.Port) { ":$($amb.Port)" } else { '' }
+                $Warnings.Add("Pool '$($sr.PoolDisplayName)' : membre '$($sr.Member.Name)' ambigu via $($sr.MethodLabel)$portLabel ($($amb.SysIds.Count) CIs trouvés : $($amb.SysIds -join ', ')) — ignoré.")
+            }
+            if ($survivingResolved.Count -gt 0) {
+                foreach ($mp in $sr.MissingPorts) {
+                    $Warnings.Add("Pool '$($sr.PoolDisplayName)' : membre '$($sr.Member.Name)' (port=$mp) introuvable parmi les LB services — ignoré.")
                 }
             }
+        }
+    }
+
+    $skippedNoMemberPoolCount = 0
+    foreach ($pool in $DesiredPools) {
+        if ($null -eq $pool) { continue }
+        $srcKey = [string]$pool.Key
+        if ($excludedPoolReasons.ContainsKey($srcKey)) {
+            $skippedNoMemberPoolCount++
+            $Warnings.Add("Pool '$($pool.Name)' : $($excludedPoolReasons[$srcKey]) — ignoré en CMDB.")
+        }
+    }
+
+    $skippedNoPoolServiceCount = 0
+    foreach ($svc in $DesiredServices) {
+        if ($null -eq $svc) { continue }
+        $srcKey = [string]$svc.Key
+        if ($excludedSvcReasons.ContainsKey($srcKey)) {
+            $skippedNoPoolServiceCount++
+            $Warnings.Add("Service '$($svc.Name)' : $($excludedSvcReasons[$srcKey]) — ignoré en CMDB.")
+        }
+    }
+
+    # --- PLAN POOLS ---
+    $matchedPoolSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $poolKeyBySourceKey = @{}
+    $poolNameBySourceKey = @{}
+    $activeDesiredPools = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($pool in $DesiredPools) {
+        if ($null -eq $pool) { continue }
+        $srcKey = [string]$pool.Key
+        if (-not $activePoolSet.Contains($srcKey)) { continue }
+
+        $activeDesiredPools.Add($pool)
+        $info = $prelimPools[$srcKey]
+        $ciName = [string]$pool.Name
+        $corrId = [string]$pool.CorrelationId
+        $lbSysId = [string]$pool.LoadBalancerSysId
+        $poolNameBySourceKey[$srcKey] = $ciName
+        if (-not [string]::IsNullOrWhiteSpace($info.AdoptWarn)) {
+            $Warnings.Add($info.AdoptWarn)
+        }
+
+        $desired = @{
+            name               = $ciName
+            correlation_id     = $corrId
+            load_balancer      = $lbSysId
+            discovery_source   = $DiscoverySource
+            operational_status = [string]$pool.OperationalStatus
+            short_description  = [string]$pool.ShortDescription
+        }
+
+        $lbMode = [string](Get-ObjectPropertyValue -InputObject $pool -PropertyName 'LoadBalancingMode' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($lbMode)) {
+            $mappedLbMethod = ConvertTo-SnowLbMethod -F5Mode $lbMode -Choices @($LbMethodConfig.Choices)
+            if (-not [string]::IsNullOrWhiteSpace($mappedLbMethod)) {
+                $desired[$LbMethodConfig.FieldName] = $mappedLbMethod
+            }
+            else {
+                $Warnings.Add("Pool '$ciName' : méthode d'équilibrage '$lbMode' sans correspondance dans ServiceNow ($($LbMethodConfig.FieldName)) — champ ignoré.")
+            }
+        }
+
+        if ($null -eq $info.Match) {
+            $placeholder = $info.TargetKey
+            $poolKeyBySourceKey[$srcKey] = $placeholder
+            $poolActions.Add([PSCustomObject]@{
+                    Action       = 'Create'
+                    Table        = 'cmdb_ci_lb_pool'
+                    SysId        = $null
+                    Key          = $placeholder
+                    FullPath     = $srcKey
+                    Name         = $ciName
+                    Adopted      = $false
+                    Fields       = $desired
+                    FieldChanges = @{}
+                })
+        }
+        else {
+            $sid = $info.TargetKey
+            [void]$matchedPoolSysIds.Add($sid)
+            [void]$managedPoolSysIds.Add($sid)
+            $poolKeyBySourceKey[$srcKey] = $sid
+
+            $diffResult = Get-FieldChangeDetails -ExistingRecord $info.Match -DesiredFields $desired
+            if ($diffResult.Diff.Count -gt 0) {
+                $poolActions.Add([PSCustomObject]@{
+                        Action       = if ($info.Adopted) { 'AdoptUpdate' } else { 'Update' }
+                        Table        = 'cmdb_ci_lb_pool'
+                        SysId        = $sid
+                        Key          = $sid
+                        FullPath     = $srcKey
+                        Name         = $ciName
+                        Adopted      = $info.Adopted
+                        Fields       = $diffResult.Diff
+                        FieldChanges = $diffResult.FieldChanges
+                    })
+            }
+        }
+    }
+
+    # Pools disparus / exclus -> Retired (filtré par ScopePredicate)
+    foreach ($rec in $ExistingPools) {
+        if ($null -eq $rec) { continue }
+        $sid = Get-SnowFieldValue -Record $rec -FieldName 'sys_id'
+        if (-not $sid -or $matchedPoolSysIds.Contains($sid)) { continue }
+
+        if (-not (& $ScopePredicate $rec)) {
+            continue
+        }
+
+        $oper = Get-SnowFieldValue -Record $rec -FieldName 'operational_status'
+        if ($oper -eq '6') {
+            continue
+        }
+
+        $retireDesired = @{
+            operational_status = '6'
+            discovery_source   = $DiscoverySource
+        }
+        $retireDiff = Get-FieldChangeDetails -ExistingRecord $rec -DesiredFields $retireDesired
+
+        $poolActions.Add([PSCustomObject]@{
+                Action       = 'Retire'
+                Table        = 'cmdb_ci_lb_pool'
+                SysId        = $sid
+                Key          = $sid
+                FullPath     = Get-SnowFieldValue -Record $rec -FieldName 'correlation_id'
+                Name         = Get-SnowFieldValue -Record $rec -FieldName 'name'
+                Adopted      = $false
+                Fields       = $retireDesired
+                FieldChanges = $retireDiff.FieldChanges
+            })
+    }
+
+    # --- PLAN SERVICES ---
+    $matchedServiceSysIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $serviceKeyBySourceKey = @{}
+    $activeDesiredServices = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($svc in $DesiredServices) {
+        if ($null -eq $svc) { continue }
+        $srcKey = [string]$svc.Key
+        if (-not $activeSvcSet.Contains($srcKey)) { continue }
+
+        $activeDesiredServices.Add($svc)
+        $info = $prelimServices[$srcKey]
+        $ciName = [string]$svc.Name
+        $corrId = [string]$svc.CorrelationId
+        $lbSysId = [string]$svc.LoadBalancerSysId
+        $ipAddr = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'IpAddress' -Default '')
+        $port = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'Port' -Default '')
+        $inputUrl = [string](Get-ObjectPropertyValue -InputObject $svc -PropertyName 'InputUrl' -Default '')
+        if (-not [string]::IsNullOrWhiteSpace($info.AdoptWarn)) {
+            $Warnings.Add($info.AdoptWarn)
+        }
+
+        $desired = @{
+            name               = $ciName
+            correlation_id     = $corrId
+            load_balancer      = $lbSysId
+            discovery_source   = $DiscoverySource
+            operational_status = [string]$svc.OperationalStatus
+            short_description  = [string]$svc.ShortDescription
+        }
+        if (-not [string]::IsNullOrWhiteSpace($ipAddr)) {
+            $desired['ip_address'] = $ipAddr
+        }
+        if (-not [string]::IsNullOrWhiteSpace($port)) {
+            $desired['port'] = $port
+        }
+        if (-not [string]::IsNullOrWhiteSpace($inputUrl)) {
+            $desired['input_url'] = $inputUrl
+        }
+
+        if ($null -eq $info.Match) {
+            $placeholder = $info.TargetKey
+            $serviceKeyBySourceKey[$srcKey] = $placeholder
+            $serviceActions.Add([PSCustomObject]@{
+                    Action       = 'Create'
+                    Table        = 'cmdb_ci_lb_service'
+                    SysId        = $null
+                    Key          = $placeholder
+                    FullPath     = $srcKey
+                    Name         = $ciName
+                    Adopted      = $false
+                    Fields       = $desired
+                    FieldChanges = @{}
+                })
+        }
+        else {
+            $sid = $info.TargetKey
+            [void]$matchedServiceSysIds.Add($sid)
+            [void]$managedServiceSysIds.Add($sid)
+            $serviceKeyBySourceKey[$srcKey] = $sid
+
+            $diffResult = Get-FieldChangeDetails -ExistingRecord $info.Match -DesiredFields $desired
+            if ($diffResult.Diff.Count -gt 0) {
+                $serviceActions.Add([PSCustomObject]@{
+                        Action       = if ($info.Adopted) { 'AdoptUpdate' } else { 'Update' }
+                        Table        = 'cmdb_ci_lb_service'
+                        SysId        = $sid
+                        Key          = $sid
+                        FullPath     = $srcKey
+                        Name         = $ciName
+                        Adopted      = $info.Adopted
+                        Fields       = $diffResult.Diff
+                        FieldChanges = $diffResult.FieldChanges
+                    })
+            }
+        }
+    }
+
+    # Services disparus / exclus -> Retired (filtré par ScopePredicate)
+    foreach ($rec in $ExistingServices) {
+        if ($null -eq $rec) { continue }
+        $sid = Get-SnowFieldValue -Record $rec -FieldName 'sys_id'
+        if (-not $sid -or $matchedServiceSysIds.Contains($sid)) { continue }
+
+        if (-not (& $ScopePredicate $rec)) {
+            continue
+        }
+
+        $oper = Get-SnowFieldValue -Record $rec -FieldName 'operational_status'
+        if ($oper -eq '6') {
+            continue
+        }
+
+        $retireDesired = @{
+            operational_status = '6'
+            discovery_source   = $DiscoverySource
+        }
+        $retireDiff = Get-FieldChangeDetails -ExistingRecord $rec -DesiredFields $retireDesired
+
+        $serviceActions.Add([PSCustomObject]@{
+                Action       = 'Retire'
+                Table        = 'cmdb_ci_lb_service'
+                SysId        = $sid
+                Key          = $sid
+                FullPath     = Get-SnowFieldValue -Record $rec -FieldName 'correlation_id'
+                Name         = Get-SnowFieldValue -Record $rec -FieldName 'name'
+                Adopted      = $false
+                Fields       = $retireDesired
+                FieldChanges = $retireDiff.FieldChanges
+            })
+    }
+
+    # --- PLAN RELATIONS ---
+    # Aucune relation cmdb_rel_ci n'est créée vers le CI load_balancer parent.
+    $desiredRelMap = @{}
+
+    # 1. LB service (parent) --[Depends on::Used by]--> LB pool (child)
+    $poolParentServices = @{}
+    foreach ($epKey in $externalPoolParents.Keys) {
+        $parentSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($p in $externalPoolParents[$epKey]) { [void]$parentSet.Add($p) }
+        $poolParentServices[$epKey] = $parentSet
+    }
+    foreach ($svc in $activeDesiredServices) {
+        $svcKey = $serviceKeyBySourceKey[[string]$svc.Key]
+        $svcDisplay = [string]$svc.Name
+        $poolDisplayMap = Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolDisplayMap' -Default @{}
+        foreach ($poolKey in @(Get-ObjectPropertyValue -InputObject $svc -PropertyName 'PoolKeys' -Default @())) {
+            if ([string]::IsNullOrWhiteSpace([string]$poolKey)) { continue }
+            $pk = [string]$poolKey
+            if ($excludedPoolReasons.ContainsKey($pk)) { continue }
+
+            $poolDisplay = if ($poolNameBySourceKey.ContainsKey($pk)) {
+                $poolNameBySourceKey[$pk]
+            }
+            elseif ($poolDisplayMap -is [System.Collections.IDictionary] -and $poolDisplayMap.Contains($pk)) {
+                [string]$poolDisplayMap[$pk]
+            }
+            else {
+                ($pk -replace '(?i)^/Common/', '').TrimStart('/')
+            }
+
+            if (-not $poolKeyBySourceKey.ContainsKey($pk)) {
+                $Warnings.Add("Service '$svcDisplay' référence le pool '$poolDisplay' absent de l'inventaire extrait — relation ignorée.")
+                continue
+            }
+
+            $pTargetKey = $poolKeyBySourceKey[$pk]
+            $rk = "$svcKey|$($RelTypes.DependsOnSysId)|$pTargetKey"
+            $desiredRelMap[$rk] = [PSCustomObject]@{
+                ParentKey   = $svcKey
+                TypeSysId   = $RelTypes.DependsOnSysId
+                ChildKey    = $pTargetKey
+                Description = "LB service '$svcDisplay' Depends on::Used by LB pool '$poolDisplay'"
+            }
+            if (-not $poolParentServices.ContainsKey($pTargetKey)) {
+                $poolParentServices[$pTargetKey] = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            }
+            [void]$poolParentServices[$pTargetKey].Add($svcKey)
         }
     }
 
@@ -2293,10 +2555,14 @@ function New-SnowCmdbSyncPlan {
         $pTargetKey = $poolKeyBySourceKey[$srcKey]
         $poolDisplay = [string]$pool.Name
         $memberSysIds = @()
-        if ($poolMembersMap.ContainsKey($srcKey)) {
-            $memberSysIds = @($poolMembersMap[$srcKey] | Sort-Object)
+        if ($workingPoolMembers.ContainsKey($srcKey)) {
+            $memberSysIds = @($workingPoolMembers[$srcKey] | Sort-Object)
         }
         foreach ($mSysId in $memberSysIds) {
+            if ($svcSourceKeyByTargetKey.ContainsKey($mSysId) -and $excludedSvcReasons.ContainsKey($svcSourceKeyByTargetKey[$mSysId])) {
+                continue
+            }
+
             $meta = if ($MemberResolution.CiMetaBySysId.ContainsKey($mSysId)) {
                 $MemberResolution.CiMetaBySysId[$mSysId].Name
             }
@@ -2401,7 +2667,7 @@ function New-SnowCmdbSyncPlan {
         RelCreateActions          = @($relCreateActions)
         RelDeleteActions          = @($relDeleteActions)
         SkippedNoPoolServiceCount = $skippedNoPoolServiceCount
-        SkippedIsolatedPoolCount  = $skippedIsolatedPoolCount
+        SkippedNoMemberPoolCount  = $skippedNoMemberPoolCount
         Warnings                  = $Warnings
     }
 }
@@ -2465,8 +2731,13 @@ function Invoke-SnowSyncPlan {
     # --- 1. POOLS ---
     foreach ($act in $Plan.PoolActions) {
         $target = "$($act.Table): $($act.Name)"
-        $desc = "$($act.Action) ($($act.Fields.Keys -join ', '))"
-        $fieldDetails = (($act.Fields.Keys | Sort-Object | ForEach-Object { "$_=$($act.Fields[$_])" }) -join '; ')
+        $fieldDetails = Format-SnowActionDetails -Action $act
+        $desc = if ($act.Action -in @('Update', 'AdoptUpdate', 'Retire')) {
+            "$($act.Action) ($fieldDetails)"
+        }
+        else {
+            "$($act.Action) ($($act.Fields.Keys -join ', '))"
+        }
         $shouldRun = Confirm-SyncAction -Cmdlet $Cmdlet -Target $target -Action $desc -WhatIfMode:$WhatIfMode -Force:$Force
 
         if (-not $shouldRun) {
@@ -2506,8 +2777,13 @@ function Invoke-SnowSyncPlan {
     # --- 2. SERVICES ---
     foreach ($act in $Plan.ServiceActions) {
         $target = "$($act.Table): $($act.Name)"
-        $desc = "$($act.Action) ($($act.Fields.Keys -join ', '))"
-        $fieldDetails = (($act.Fields.Keys | Sort-Object | ForEach-Object { "$_=$($act.Fields[$_])" }) -join '; ')
+        $fieldDetails = Format-SnowActionDetails -Action $act
+        $desc = if ($act.Action -in @('Update', 'AdoptUpdate', 'Retire')) {
+            "$($act.Action) ($fieldDetails)"
+        }
+        else {
+            "$($act.Action) ($($act.Fields.Keys -join ', '))"
+        }
         $shouldRun = Confirm-SyncAction -Cmdlet $Cmdlet -Target $target -Action $desc -WhatIfMode:$WhatIfMode -Force:$Force
 
         if (-not $shouldRun) {
@@ -2665,13 +2941,26 @@ function ConvertTo-SyncHtmlReport {
                 'Failed' { 'status-failed' }
                 default { 'status-skipped' }
             }
-            $details = Get-ObjectPropertyValue -InputObject $o -PropertyName 'Details' -Default ''
+            $details = [string](Get-ObjectPropertyValue -InputObject $o -PropertyName 'Details' -Default '')
+            $diffMatches = [regex]::Matches($details, '(?<field>[a-zA-Z0-9_.]+)\s*:\s*''(?<old>.*?)''\s*->\s*''(?<new>.*?)''(?=(?:;\s+[a-zA-Z0-9_.]+\s*:\s*''|$))')
+            if ($diffMatches.Count -gt 0) {
+                $diffLines = foreach ($dm in $diffMatches) {
+                    $df = & $enc $dm.Groups['field'].Value
+                    $do = & $enc $dm.Groups['old'].Value
+                    $dn = & $enc $dm.Groups['new'].Value
+                    "<div class=`"diff-line`"><span class=`"diff-field`">$df</span> : <span class=`"diff-old`">'$do'</span> &rarr; <span class=`"diff-new`">'$dn'</span></div>"
+                }
+                $detailsHtml = "<div class=`"diff-list`">$($diffLines -join '')</div>"
+            }
+            else {
+                $detailsHtml = & $enc $details
+            }
             [void]$rowsSb.AppendLine(
                 "<tr>" +
                 "<td>$(& $enc $o.Type)</td>" +
                 "<td>$(& $enc $o.Action)</td>" +
                 "<td class=`"mono`">$(& $enc $o.Target)</td>" +
-                "<td class=`"details`">$(& $enc $details)</td>" +
+                "<td class=`"details`">$detailsHtml</td>" +
                 "<td><span class=`"pill $statusClass`">$(& $enc $status)</span></td>" +
                 "<td class=`"mono`">$(& $enc $o.SysId)</td>" +
                 "<td class=`"err`">$(& $enc $o.Error)</td>" +
@@ -2734,6 +3023,11 @@ function ConvertTo-SyncHtmlReport {
   tr:hover td { background: #f9fafb; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .82rem; word-break: break-all; }
   .details { font-size: .82rem; color: #374151; word-break: break-word; }
+  .diff-list { display: flex; flex-direction: column; gap: 3px; }
+  .diff-line { line-height: 1.35; }
+  .diff-field { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .8rem; color: #111827; }
+  .diff-old { color: #991b1b; }
+  .diff-new { color: #166534; font-weight: 500; }
   .err { color: #b91c1c; font-size: .82rem; }
   .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .78rem; font-weight: 600; white-space: nowrap; }
   .status-applied { background: #dcfce7; color: #166534; }
@@ -2752,6 +3046,9 @@ function ConvertTo-SyncHtmlReport {
     th, td { border-bottom-color: #374151; }
     tr:hover td { background: #263244; }
     .details { color: #d1d5db; }
+    .diff-field { color: #f3f4f6; }
+    .diff-old { color: #fca5a5; }
+    .diff-new { color: #86efac; }
     .warnings-list { color: #fcd34d; }
   }
 </style>

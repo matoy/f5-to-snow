@@ -55,8 +55,9 @@ Les deux scripts partagent le même moteur ServiceNow / CMDB / Reporting dans [l
   - Azure AppGw : `round-robin` (via `sys_choice` / fallback OOB).
   - Azure LB L4 : laissé vide (`loadDistribution` tracé dans `short_description`).
 - **Adoption** : si un CI préexistant sans `correlation_id` correspond de façon unique (même `name` ou nom court sur le même `load_balancer`), il est adopté automatiquement pour éviter les doublons.
-- **LB Services sans pool** : tout `cmdb_ci_lb_service` n'ayant aucun pool identifié à la source est ignoré (non créé en CMDB, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec un compteur console et un avertissement par service ignoré.
-- **LB Pools isolés (vides et orphelins)** : tout `cmdb_ci_lb_pool` n'ayant **ni** `LB Service` parent actif **ni** membre configuré à la source (F5/Azure) est ignoré (non créé en CMDB, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec un compteur console et un avertissement par pool ignoré. Un pool référencé par au moins un `LB Service` ou possédant au moins un membre source reste synchronisé.
+- **LB Pools sans enfant CMDB** : tout `cmdb_ci_lb_pool` n'ayant aucun membre valide résolu en CMDB (0 membre à la source, membres introuvables en CMDB, ou uniquement circulaires/exclus) est ignoré (non créé en CMDB, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec un compteur console et un avertissement par pool ignoré.
+- **LB Services sans pool valide (cascade)** : tout `cmdb_ci_lb_service` n'ayant aucun pool identifié à la source **ou** dont tous les pools ont été exclus faute de membre en CMDB (y compris en chaîne multi-sauts type App Gateway → Azure LB interne) est également ignoré (non créé, ou passé en `Retired` s'il existait déjà dans le périmètre géré), avec compteur console et avertissement.
+- **Détail des mises à jour** : dans les rapports (`HTML`/`CSV`/`JSON`), les prompts de confirmation et les résumés console, chaque `Update`, `AdoptUpdate` et `Retire` affiche les champs modifiés sous la forme `champ : 'ancienne valeur' -> 'nouvelle valeur'` (avec `(vide)` si la valeur est vide).
 
 ### Relations (`cmdb_rel_ci`)
 
